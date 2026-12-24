@@ -1,10 +1,16 @@
 package de.devilapi.html2apk.template;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
@@ -12,12 +18,28 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.media.AudioManager;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.net.wifi.WifiInfo;
+import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.Settings;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
+import android.util.Base64;
 import android.view.Gravity;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -27,14 +49,14 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
-
-import androidx.webkit.WebViewAssetLoader;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
@@ -42,16 +64,29 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
+import androidx.webkit.WebViewAssetLoader;
+
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.FutureTask;
 
 public class MainActivity extends Activity {
     private static final int REQUEST_FILES = 1;
+    private static final int REQUEST_PERMISSIONS = 2;
+    private static final int REQUEST_WEB_PERMISSIONS = 3;
     private static final int MENU_RELOAD = 1;
     private static final int LEGACY_IMMERSIVE_FLAGS = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
             | View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -84,8 +119,12 @@ public class MainActivity extends Activity {
     private String failedUrl;
 
     private ValueCallback<Uri[]> filesCallback;
+    private PermissionRequest pendingWebPermissionRequest;
     private View videoView;
     private WebChromeClient.CustomViewCallback videoCallback;
+
+    private SensorManager sensorManager;
+    private final Map<Integer, SensorEventListener> sensorListeners = new HashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -154,6 +193,7 @@ public class MainActivity extends Activity {
             getActionBar().setTitle(spannable);
         }
 
+        sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         webView = new WebView(this);
         configureWebView(config);
 
@@ -194,6 +234,7 @@ public class MainActivity extends Activity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        settings.setMediaPlaybackRequiresUserGesture(false);
         if (config.optBoolean("pinchZoom", false)) {
             settings.setSupportZoom(true);
             settings.setBuiltInZoomControls(true);
@@ -215,10 +256,481 @@ public class MainActivity extends Activity {
             settings.setUserAgentString(userAgent);
         }
 
+        webView.addJavascriptInterface(new NativeBridge(), "AndroidNative");
         webView.setWebViewClient(new Client(assetLoader));
         webView.setWebChromeClient(new ChromeClient());
         downloads = new Downloads(this, webView);
         downloads.attach();
+    }
+
+    private void evalJs(String script) {
+        if (webView != null) {
+            webView.post(() -> webView.evaluateJavascript(script, null));
+        }
+    }
+
+    private class NativeBridge {
+        @JavascriptInterface
+        public void toast(String message) {
+            runOnUiThread(() -> Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show());
+        }
+
+        @JavascriptInterface
+        public void exitApp() {
+            runOnUiThread(() -> finish());
+        }
+
+        @JavascriptInterface
+        public boolean openUrl(String url) {
+            return openExternally(Uri.parse(url));
+        }
+
+        @JavascriptInterface
+        public void openAppSettings() {
+            runOnUiThread(() -> {
+                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.fromParts("package", getPackageName(), null));
+                startActivity(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public void shareText(String title, String text) {
+            runOnUiThread(() -> {
+                Intent intent = new Intent(Intent.ACTION_SEND);
+                intent.setType("text/plain");
+                intent.putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(intent, title != null ? title : "分享"));
+            });
+        }
+
+        @JavascriptInterface
+        public String getDeviceInfo() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("brand", Build.BRAND);
+                obj.put("model", Build.MODEL);
+                obj.put("manufacturer", Build.MANUFACTURER);
+                obj.put("sdkInt", Build.VERSION.SDK_INT);
+                obj.put("release", Build.VERSION.RELEASE);
+                obj.put("packageName", getPackageName());
+                try {
+                    PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                    obj.put("appVersion", pi.versionName);
+                } catch (Exception ignored) {}
+
+                Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (battery != null) {
+                    int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                    int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                    int status = battery.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                    obj.put("batteryLevel", scale > 0 ? (level * 100 / scale) : -1);
+                    obj.put("isCharging", status == BatteryManager.BATTERY_STATUS_CHARGING
+                            || status == BatteryManager.BATTERY_STATUS_FULL);
+                }
+
+                String netType = "none";
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network active = cm.getActiveNetwork();
+                    NetworkCapabilities nc = active != null ? cm.getNetworkCapabilities(active) : null;
+                    if (nc != null) {
+                        if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                            netType = "wifi";
+                        } else if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+                            netType = "cellular";
+                        } else {
+                            netType = "other";
+                        }
+                    }
+                }
+                obj.put("networkType", netType);
+
+                if ("wifi".equals(netType)) {
+                    WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                    if (wm != null) {
+                        WifiInfo info = wm.getConnectionInfo();
+                        if (info != null && info.getSSID() != null) {
+                            obj.put("wifiSsid", info.getSSID());
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                try { obj.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public void copyText(String text) {
+            runOnUiThread(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("text", text != null ? text : ""));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String readText() {
+            FutureTask<String> task = new FutureTask<>(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip()) {
+                    ClipData clip = cm.getPrimaryClip();
+                    if (clip != null && clip.getItemCount() > 0) {
+                        CharSequence cs = clip.getItemAt(0).coerceToText(MainActivity.this);
+                        return cs != null ? cs.toString() : "";
+                    }
+                }
+                return "";
+            });
+            runOnUiThread(task);
+            try {
+                return task.get();
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public void vibrate(long milliseconds) {
+            Vibrator v = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            if (v == null || !v.hasVibrator()) return;
+            long ms = Math.max(1, milliseconds);
+            if (Build.VERSION.SDK_INT >= 26) {
+                v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE));
+            } else {
+                v.vibrate(ms);
+            }
+        }
+
+        private int streamType(String type) {
+            if ("ring".equals(type)) return AudioManager.STREAM_RING;
+            if ("alarm".equals(type)) return AudioManager.STREAM_ALARM;
+            if ("notification".equals(type)) return AudioManager.STREAM_NOTIFICATION;
+            return AudioManager.STREAM_MUSIC;
+        }
+
+        @JavascriptInterface
+        public String getVolume(String type) {
+            JSONObject obj = new JSONObject();
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                int stream = streamType(type);
+                obj.put("current", am.getStreamVolume(stream));
+                obj.put("max", am.getStreamMaxVolume(stream));
+            } catch (Exception ignored) {}
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public void setVolume(String type, int value) {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            int stream = streamType(type);
+            int max = am.getStreamMaxVolume(stream);
+            int clamped = Math.max(0, Math.min(max, value));
+            am.setStreamVolume(stream, clamped, 0);
+        }
+
+        @JavascriptInterface
+        public void setKeepScreenOn(boolean on) {
+            runOnUiThread(() -> {
+                if (on) {
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                } else {
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public float getBrightness() {
+            FutureTask<Float> task = new FutureTask<>(() -> getWindow().getAttributes().screenBrightness);
+            runOnUiThread(task);
+            try {
+                return task.get();
+            } catch (Exception e) {
+                return -1f;
+            }
+        }
+
+        @JavascriptInterface
+        public void setBrightness(float level) {
+            runOnUiThread(() -> {
+                WindowManager.LayoutParams lp = getWindow().getAttributes();
+                lp.screenBrightness = level < 0 ? -1f : Math.max(0.01f, Math.min(1f, level));
+                getWindow().setAttributes(lp);
+            });
+        }
+
+        @JavascriptInterface
+        public boolean hasPermission(String permission) {
+            return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+        }
+
+        @JavascriptInterface
+        public void requestPermission(String permission) {
+            runOnUiThread(() -> requestPermissions(new String[]{permission}, REQUEST_PERMISSIONS));
+        }
+
+        @JavascriptInterface
+        public void requestPermissions(String permissionsJson) {
+            try {
+                JSONArray arr = new JSONArray(permissionsJson);
+                String[] perms = new String[arr.length()];
+                for (int i = 0; i < arr.length(); i++) {
+                    perms[i] = arr.getString(i);
+                }
+                runOnUiThread(() -> MainActivity.this.requestPermissions(perms, REQUEST_PERMISSIONS));
+            } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public boolean hasAllFilesPermission() {
+            if (Build.VERSION.SDK_INT >= 30) {
+                return Environment.isExternalStorageManager();
+            }
+            return hasPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+        }
+
+        @JavascriptInterface
+        public void requestAllFilesPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    try {
+                        Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                        intent.setData(Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    } catch (Exception e) {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    }
+                } else {
+                    MainActivity.this.requestPermissions(new String[]{
+                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    }, REQUEST_PERMISSIONS);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String getStorageInfo() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("externalRoot", Environment.getExternalStorageDirectory().getAbsolutePath());
+                obj.put("downloadsDir", Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_DOWNLOADS).getAbsolutePath());
+                obj.put("appFilesDir", getFilesDir().getAbsolutePath());
+                obj.put("appCacheDir", getCacheDir().getAbsolutePath());
+            } catch (Exception ignored) {}
+            return obj.toString();
+        }
+
+        @JavascriptInterface
+        public String listFiles(String path) {
+            JSONObject res = new JSONObject();
+            try {
+                File dir = new File(path);
+                if (!dir.exists() || !dir.isDirectory()) {
+                    res.put("ok", false);
+                    res.put("error", "目录不存在或无权限访问");
+                    return res.toString();
+                }
+                File[] list = dir.listFiles();
+                JSONArray arr = new JSONArray();
+                if (list != null) {
+                    for (File f : list) {
+                        JSONObject item = new JSONObject();
+                        item.put("name", f.getName());
+                        item.put("path", f.getAbsolutePath());
+                        item.put("isDir", f.isDirectory());
+                        item.put("size", f.length());
+                        item.put("lastModified", f.lastModified());
+                        arr.put(item);
+                    }
+                }
+                res.put("ok", true);
+                res.put("files", arr);
+            } catch (Exception e) {
+                try {
+                    res.put("ok", false);
+                    res.put("error", e.getMessage());
+                } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public boolean exists(String path) {
+            return new File(path).exists();
+        }
+
+        @JavascriptInterface
+        public String mkdir(String path) {
+            JSONObject res = new JSONObject();
+            try {
+                File dir = new File(path);
+                boolean ok = dir.exists() ? dir.isDirectory() : dir.mkdirs();
+                res.put("ok", ok);
+            } catch (Exception e) {
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String readFile(String path) {
+            JSONObject res = new JSONObject();
+            try (FileInputStream fis = new FileInputStream(new File(path))) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = fis.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                res.put("ok", true);
+                res.put("content", new String(out.toByteArray(), StandardCharsets.UTF_8));
+            } catch (Exception e) {
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String readFileBase64(String path) {
+            JSONObject res = new JSONObject();
+            try (FileInputStream fis = new FileInputStream(new File(path))) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = fis.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+                res.put("ok", true);
+                res.put("base64", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+            } catch (Exception e) {
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String writeFile(String path, String content, boolean append) {
+            JSONObject res = new JSONObject();
+            try {
+                File f = new File(path);
+                File parent = f.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    parent.mkdirs();
+                }
+                try (FileOutputStream fos = new FileOutputStream(f, append)) {
+                    fos.write((content != null ? content : "").getBytes(StandardCharsets.UTF_8));
+                }
+                res.put("ok", true);
+            } catch (Exception e) {
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String writeFileBase64(String path, String base64) {
+            JSONObject res = new JSONObject();
+            try {
+                File f = new File(path);
+                File parent = f.getParentFile();
+                if (parent != null && !parent.exists()) {
+                    parent.mkdirs();
+                }
+                byte[] data = Base64.decode(base64, Base64.DEFAULT);
+                try (FileOutputStream fos = new FileOutputStream(f, false)) {
+                    fos.write(data);
+                }
+                res.put("ok", true);
+            } catch (Exception e) {
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        private boolean deleteRecursive(File file) {
+            if (file.isDirectory()) {
+                File[] children = file.listFiles();
+                if (children != null) {
+                    for (File child : children) {
+                        deleteRecursive(child);
+                    }
+                }
+            }
+            return file.delete();
+        }
+
+        @JavascriptInterface
+        public String deleteFile(String path) {
+            JSONObject res = new JSONObject();
+            try {
+                res.put("ok", deleteRecursive(new File(path)));
+            } catch (Exception e) {
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String renameFile(String oldPath, String newPath) {
+            JSONObject res = new JSONObject();
+            try {
+                res.put("ok", new File(oldPath).renameTo(new File(newPath)));
+            } catch (Exception e) {
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public boolean startSensor(int sensorType, int delay) {
+            if (sensorManager == null) return false;
+            Sensor sensor = sensorManager.getDefaultSensor(sensorType);
+            if (sensor == null) return false;
+            stopSensor(sensorType);
+            SensorEventListener listener = new SensorEventListener() {
+                @Override
+                public void onSensorChanged(SensorEvent event) {
+                    JSONArray arr = new JSONArray();
+                    try {
+                        for (float v : event.values) {
+                            arr.put(v);
+                        }
+                    } catch (Exception ignored) {}
+                    evalJs("window.__onAndroidSensor && window.__onAndroidSensor("
+                            + sensorType + "," + arr.toString() + ")");
+                }
+
+                @Override
+                public void onAccuracyChanged(Sensor s, int accuracy) {}
+            };
+            sensorListeners.put(sensorType, listener);
+            int rate = delay >= 0 ? delay : SensorManager.SENSOR_DELAY_NORMAL;
+            return sensorManager.registerListener(listener, sensor, rate);
+        }
+
+        @JavascriptInterface
+        public void stopSensor(int sensorType) {
+            if (sensorManager == null) return;
+            SensorEventListener listener = sensorListeners.remove(sensorType);
+            if (listener != null) {
+                sensorManager.unregisterListener(listener);
+            }
+        }
+
+        @JavascriptInterface
+        public void stopAllSensors() {
+            if (sensorManager == null) return;
+            for (SensorEventListener listener : sensorListeners.values()) {
+                sensorManager.unregisterListener(listener);
+            }
+            sensorListeners.clear();
+        }
     }
 
     private boolean systemIsDark() {
@@ -446,6 +958,29 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public void onPermissionRequest(PermissionRequest request) {
+            runOnUiThread(() -> {
+                List<String> needed = new ArrayList<>();
+                for (String res : request.getResources()) {
+                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                            && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                        needed.add(Manifest.permission.CAMERA);
+                    }
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                            && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                        needed.add(Manifest.permission.RECORD_AUDIO);
+                    }
+                }
+                if (needed.isEmpty()) {
+                    request.grant(request.getResources());
+                } else {
+                    pendingWebPermissionRequest = request;
+                    requestPermissions(needed.toArray(new String[0]), REQUEST_WEB_PERMISSIONS);
+                }
+            });
+        }
+
+        @Override
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
                 FileChooserParams params) {
             if (filesCallback != null) {
@@ -494,6 +1029,37 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_WEB_PERMISSIONS && pendingWebPermissionRequest != null) {
+            boolean allGranted = grantResults.length > 0;
+            for (int r : grantResults) {
+                if (r != PackageManager.PERMISSION_GRANTED) {
+                    allGranted = false;
+                    break;
+                }
+            }
+            if (allGranted) {
+                pendingWebPermissionRequest.grant(pendingWebPermissionRequest.getResources());
+            } else {
+                pendingWebPermissionRequest.deny();
+            }
+            pendingWebPermissionRequest = null;
+            return;
+        }
+        if (requestCode == REQUEST_PERMISSIONS) {
+            JSONObject obj = new JSONObject();
+            try {
+                for (int i = 0; i < permissions.length && i < grantResults.length; i++) {
+                    obj.put(permissions[i], grantResults[i] == PackageManager.PERMISSION_GRANTED);
+                }
+            } catch (Exception ignored) {}
+            evalJs("window.__onAndroidPermissionResult && window.__onAndroidPermissionResult("
+                    + obj.toString() + ")");
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         if (requestCode != REQUEST_FILES || filesCallback == null) {
             super.onActivityResult(requestCode, resultCode, data);
@@ -535,6 +1101,17 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
         webView.saveState(outState);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (sensorManager != null) {
+            for (SensorEventListener listener : sensorListeners.values()) {
+                sensorManager.unregisterListener(listener);
+            }
+            sensorListeners.clear();
+        }
+        super.onDestroy();
     }
 
     @Override
