@@ -193,6 +193,7 @@ public class MainActivity extends Activity {
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         if (config.optBoolean("pinchZoom", false)) {
             settings.setSupportZoom(true);
             settings.setBuiltInZoomControls(true);
