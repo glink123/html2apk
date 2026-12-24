@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -15,6 +16,7 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.content.res.TypedArray;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
@@ -23,6 +25,7 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.AudioManager;
+import android.media.MediaRecorder;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
@@ -35,6 +38,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.SpannableString;
 import android.text.Spanned;
@@ -80,6 +84,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.FutureTask;
 
@@ -87,6 +92,7 @@ public class MainActivity extends Activity {
     private static final int REQUEST_FILES = 1;
     private static final int REQUEST_PERMISSIONS = 2;
     private static final int REQUEST_WEB_PERMISSIONS = 3;
+    private static final int REQUEST_CAMERA = 4;
     private static final int MENU_RELOAD = 1;
     private static final int LEGACY_IMMERSIVE_FLAGS = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
             | View.SYSTEM_UI_FLAG_FULLSCREEN
@@ -120,6 +126,9 @@ public class MainActivity extends Activity {
 
     private ValueCallback<Uri[]> filesCallback;
     private PermissionRequest pendingWebPermissionRequest;
+    private Uri pendingPhotoUri;
+    private MediaRecorder mediaRecorder;
+    private String recordingPath;
     private View videoView;
     private WebChromeClient.CustomViewCallback videoCallback;
 
@@ -350,8 +359,15 @@ public class MainActivity extends Activity {
                     WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                     if (wm != null) {
                         WifiInfo info = wm.getConnectionInfo();
-                        if (info != null && info.getSSID() != null) {
-                            obj.put("wifiSsid", info.getSSID());
+                        if (info != null) {
+                            if (info.getSSID() != null) {
+                                obj.put("wifiSsid", info.getSSID());
+                            }
+                            int ip = info.getIpAddress();
+                            if (ip != 0) {
+                                obj.put("wifiIp", String.format(Locale.US, "%d.%d.%d.%d",
+                                        (ip & 0xff), (ip >> 8 & 0xff), (ip >> 16 & 0xff), (ip >> 24 & 0xff)));
+                            }
                         }
                     }
                 }
@@ -731,6 +747,103 @@ public class MainActivity extends Activity {
             }
             sensorListeners.clear();
         }
+
+        @JavascriptInterface
+        public void takePhoto() {
+            runOnUiThread(() -> {
+                if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    MainActivity.this.requestPermissions(new String[]{Manifest.permission.CAMERA}, REQUEST_PERMISSIONS);
+                    evalJs("window.__onAndroidPhoto && window.__onAndroidPhoto({ok:false,error:'请先授予相机权限后再试'})");
+                    return;
+                }
+                try {
+                    pendingPhotoUri = null;
+                    try {
+                        ContentValues values = new ContentValues();
+                        values.put(MediaStore.Images.Media.DISPLAY_NAME, "photo_" + System.currentTimeMillis() + ".jpg");
+                        values.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                        pendingPhotoUri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    } catch (Exception ignored) {}
+                    Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+                    if (pendingPhotoUri != null) {
+                        intent.putExtra(MediaStore.EXTRA_OUTPUT, pendingPhotoUri);
+                    }
+                    startActivityForResult(intent, REQUEST_CAMERA);
+                } catch (Exception e) {
+                    evalJs("window.__onAndroidPhoto && window.__onAndroidPhoto({ok:false,error:'无法启动相机'})");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String startAudioRecord(String savePath) {
+            JSONObject res = new JSONObject();
+            try {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    runOnUiThread(() -> MainActivity.this.requestPermissions(
+                            new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_PERMISSIONS));
+                    res.put("ok", false);
+                    res.put("error", "请先授予录音权限后再试");
+                    return res.toString();
+                }
+                if (mediaRecorder != null) {
+                    try { mediaRecorder.stop(); } catch (Exception ignored) {}
+                    mediaRecorder.release();
+                    mediaRecorder = null;
+                }
+                recordingPath = (savePath != null && !savePath.trim().isEmpty())
+                        ? savePath.trim()
+                        : new File(getCacheDir(), "record_" + System.currentTimeMillis() + ".m4a").getAbsolutePath();
+                File parent = new File(recordingPath).getParentFile();
+                if (parent != null && !parent.exists()) parent.mkdirs();
+
+                mediaRecorder = new MediaRecorder();
+                mediaRecorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+                mediaRecorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                mediaRecorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                mediaRecorder.setAudioEncodingBitRate(96000);
+                mediaRecorder.setAudioSamplingRate(44100);
+                mediaRecorder.setOutputFile(recordingPath);
+                mediaRecorder.prepare();
+                mediaRecorder.start();
+
+                res.put("ok", true);
+                res.put("path", recordingPath);
+            } catch (Exception e) {
+                if (mediaRecorder != null) {
+                    mediaRecorder.release();
+                    mediaRecorder = null;
+                }
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
+
+        @JavascriptInterface
+        public String stopAudioRecord() {
+            JSONObject res = new JSONObject();
+            try {
+                if (mediaRecorder == null) {
+                    res.put("ok", false);
+                    res.put("error", "当前没有正在进行的录音");
+                    return res.toString();
+                }
+                mediaRecorder.stop();
+                mediaRecorder.release();
+                mediaRecorder = null;
+                File f = new File(recordingPath);
+                res.put("ok", true);
+                res.put("path", recordingPath);
+                res.put("size", f.exists() ? f.length() : 0);
+            } catch (Exception e) {
+                if (mediaRecorder != null) {
+                    mediaRecorder.release();
+                    mediaRecorder = null;
+                }
+                try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+            }
+            return res.toString();
+        }
     }
 
     private boolean systemIsDark() {
@@ -1061,12 +1174,62 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_CAMERA) {
+            handleCameraResult(resultCode, data);
+            return;
+        }
         if (requestCode != REQUEST_FILES || filesCallback == null) {
             super.onActivityResult(requestCode, resultCode, data);
             return;
         }
         filesCallback.onReceiveValue(pickedFiles(resultCode, data));
         filesCallback = null;
+    }
+
+    private void handleCameraResult(int resultCode, Intent data) {
+        JSONObject res = new JSONObject();
+        try {
+            if (resultCode != RESULT_OK) {
+                if (pendingPhotoUri != null) {
+                    getContentResolver().delete(pendingPhotoUri, null, null);
+                    pendingPhotoUri = null;
+                }
+                res.put("ok", false);
+                res.put("error", "已取消拍照");
+                evalJs("window.__onAndroidPhoto && window.__onAndroidPhoto(" + res.toString() + ")");
+                return;
+            }
+            Bitmap bmp = null;
+            if (pendingPhotoUri != null) {
+                try (InputStream is = getContentResolver().openInputStream(pendingPhotoUri)) {
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inSampleSize = 2;
+                    bmp = BitmapFactory.decodeStream(is, null, opts);
+                }
+                getContentResolver().delete(pendingPhotoUri, null, null);
+                pendingPhotoUri = null;
+            } else if (data != null && data.getExtras() != null) {
+                bmp = (Bitmap) data.getExtras().get("data");
+            }
+            if (bmp == null) {
+                res.put("ok", false);
+                res.put("error", "读取照片失败");
+            } else {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                bmp.compress(Bitmap.CompressFormat.JPEG, 85, baos);
+                byte[] jpeg = baos.toByteArray();
+                File outFile = new File(getCacheDir(), "photo_" + System.currentTimeMillis() + ".jpg");
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(jpeg);
+                }
+                res.put("ok", true);
+                res.put("path", outFile.getAbsolutePath());
+                res.put("dataUrl", "data:image/jpeg;base64," + Base64.encodeToString(jpeg, Base64.NO_WRAP));
+            }
+        } catch (Exception e) {
+            try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+        }
+        evalJs("window.__onAndroidPhoto && window.__onAndroidPhoto(" + res.toString() + ")");
     }
 
     private static Uri[] pickedFiles(int resultCode, Intent data) {
@@ -1110,6 +1273,11 @@ public class MainActivity extends Activity {
                 sensorManager.unregisterListener(listener);
             }
             sensorListeners.clear();
+        }
+        if (mediaRecorder != null) {
+            try { mediaRecorder.stop(); } catch (Exception ignored) {}
+            mediaRecorder.release();
+            mediaRecorder = null;
         }
         super.onDestroy();
     }
