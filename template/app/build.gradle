@@ -25,9 +25,33 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/DEPENDENCIES',
+                'META-INF/LICENSE',
+                'META-INF/LICENSE.txt',
+                'META-INF/license.txt',
+                'META-INF/NOTICE',
+                'META-INF/NOTICE.txt',
+                'META-INF/notice.txt',
+                'META-INF/ASL2.0',
+                'META-INF/INDEX.LIST',
+                'META-INF/io.netty.versions.properties',
+                'META-INF/*.kotlin_module',
+                'META-INF/versions/9/OSGI-INF/MANIFEST.MF',
+                'mozilla/public-suffix-list.txt'
+            ]
+        }
+    }
 }
 
 dependencies {
-    // Serves a bundled local site (assets/site/) to the WebView.
     implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'commons-net:commons-net:3.11.1'
+    implementation 'com.squareup.okhttp3:okhttp:4.12.0'
+    implementation 'com.github.mwiede:jsch:0.2.21'
+    implementation 'com.hierynomus:smbj:0.13.0'
+    implementation 'com.emc.ecs:nfs-client:1.2.0'
 }
