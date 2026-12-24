@@ -2361,7 +2361,7 @@ public class MainActivity extends Activity {
                     String exportPath = cfg.getString("exportPath");
                     int uid = cfg.optInt("uid", 0);
                     int gid = cfg.optInt("gid", 0);
-                    nfsClient = new Nfs3(host, exportPath, new CredentialUnix(uid, gid, null), 3);
+                    nfsClient = new Nfs3(host, exportPath, new CredentialUnix(uid, gid, null), 0);
                     res.put("ok", true);
                 } catch (Exception e) {
                     nfsClient = null;
@@ -2446,7 +2446,7 @@ public class MainActivity extends Activity {
         public void nfsMkdir(String taskId, String remotePath) {
             nfsExecutor.execute(() -> {
                 JSONObject res = new JSONObject();
-                try { res.put("ok", new Nfs3File(nfsClient, remotePath).mkdir()); }
+                try { new Nfs3File(nfsClient, remotePath).mkdir(); res.put("ok", true); }
                 catch (Exception e) { try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {} }
                 postNetResult(taskId, res);
             });
