@@ -470,7 +470,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void requestPermission(String permission) {
-            runOnUiThread(() -> requestPermissions(new String[]{permission}, REQUEST_PERMISSIONS));
+            runOnUiThread(() -> MainActivity.this.requestPermissions(new String[]{permission}, REQUEST_PERMISSIONS));
         }
 
         @JavascriptInterface
