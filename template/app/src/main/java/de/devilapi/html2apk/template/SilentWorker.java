@@ -57,6 +57,9 @@ public class SilentWorker extends Worker {
 
                 wv.addJavascriptInterface(new Object() {
                     @JavascriptInterface
+                    public void saveResult(String key, String value) {
+                        sp.edit().putString("res_" + key, value).apply();
+                    }
                     public void done() {
                         latch.countDown();
                     }
