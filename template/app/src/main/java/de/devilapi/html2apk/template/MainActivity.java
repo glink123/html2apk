@@ -406,7 +406,7 @@ public class MainActivity extends Activity {
         });
         setContentView(root);
         setBarsHidden(hideSystemBars);
-
+        NativeExtras.handleIntent(this, getIntent(), webView);
         if (savedInstanceState == null) {
             webView.loadUrl(url);
         } else {
@@ -442,6 +442,7 @@ public class MainActivity extends Activity {
         }
 
         webView.addJavascriptInterface(new NativeBridge(), "AndroidNative");
+        webView.addJavascriptInterface(new NativeExtras(this, webView), "NativeExtras");
         webView.setWebViewClient(new Client(assetLoader));
         webView.setWebChromeClient(new ChromeClient());
         downloads = new Downloads(this, webView);
@@ -494,6 +495,8 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         if (intent == null) return;
+        setIntent(intent);
+        NativeExtras.handleIntent(this, intent, webView);
         String alarmTask = intent.getStringExtra("alarmTaskId");
         if (alarmTask != null) notifyAlarmTriggered(alarmTask);
 
