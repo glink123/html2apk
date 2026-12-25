@@ -757,6 +757,12 @@ public class MainActivity extends Activity {
             WorkManager.getInstance(MainActivity.this).cancelUniqueWork(workName);
         }
 
+        @JavascriptInterface
+        public String getSilentWorkResult(String key) {
+            SharedPreferences sp = getSharedPreferences("html2apk_work", Context.MODE_PRIVATE);
+            return sp.getString("res_" + key, "");
+        }
+
         // ==================== 悬浮窗、无障碍、桌面小组件、锁屏媒体、视频硬件压缩 ====================
 
         @JavascriptInterface
@@ -881,6 +887,14 @@ public class MainActivity extends Activity {
                 try {
                     cancelVideoInternal();
                     JSONObject opts = new JSONObject(optionsJson);
+                    File inFile = new File(inputPath);
+                    if (!inFile.exists()) {
+                        JSONObject res = new JSONObject();
+                        res.put("ok", false);
+                        res.put("error", "输入视频不存在或无读取权限: " + inputPath);
+                        postNetResult(taskId, res);
+                        return;
+                    }
                     String inputPath = opts.getString("inputPath");
                     String outputPath = opts.getString("outputPath");
                     int height = opts.optInt("height", 720);
@@ -964,7 +978,7 @@ public class MainActivity extends Activity {
                         }
                     };
                     mainHandler.postDelayed(videoProgressTask, 400);
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     JSONObject res = new JSONObject();
                     try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
                     postNetResult(taskId, res);
@@ -990,6 +1004,8 @@ public class MainActivity extends Activity {
                             tts.setSpeechRate(rate > 0 ? rate : 1.0f);
                             tts.setPitch(pitch > 0 ? pitch : 1.0f);
                             tts.speak(text != null ? text : "", TextToSpeech.QUEUE_FLUSH, null, "tts_1");
+                        } else {
+                            evalJs("window.__onAndroidTts && window.__onAndroidTts({ok:false,error:'TTS引擎初始化失败(code=" + status + ")，请检查系统是否安装语音引擎'})");
                         }
                     });
                 } else if (ttsReady) {
@@ -1011,6 +1027,10 @@ public class MainActivity extends Activity {
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
                     MainActivity.this.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_PERMISSIONS);
                     evalJs("window.__onAndroidSpeech && window.__onAndroidSpeech({ok:false,error:'请先授予录音权限'})");
+                    return;
+                }
+                if (!SpeechRecognizer.isRecognitionAvailable(MainActivity.this)) {
+                    evalJs("window.__onAndroidSpeech && window.__onAndroidSpeech({ok:false,error:'当前手机未安装系统语音识别服务'})");
                     return;
                 }
                 if (speechRecognizer != null) {
