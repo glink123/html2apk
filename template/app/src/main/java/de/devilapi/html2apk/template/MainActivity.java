@@ -121,16 +121,10 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import androidx.media3.common.MediaItem;
-import androidx.media3.common.MimeTypes;
-import androidx.media3.effect.Presentation;
-import androidx.media3.transformer.Composition;
-import androidx.media3.transformer.EditedMediaItem;
-import androidx.media3.transformer.Effects;
-import androidx.media3.transformer.ExportException;
-import androidx.media3.transformer.ExportResult;
-import androidx.media3.transformer.ProgressHolder;
-import androidx.media3.transformer.Transformer;
+import com.arthenica.ffmpegkit.FFmpegKit;
+import com.arthenica.ffmpegkit.FFprobeKit;
+import com.arthenica.ffmpegkit.MediaInformationSession;
+import com.arthenica.ffmpegkit.ReturnCode;
 import androidx.webkit.WebViewAssetLoader;
 import androidx.work.Data;
 import androidx.work.ExistingPeriodicWorkPolicy;
@@ -310,10 +304,6 @@ public class MainActivity extends Activity {
     private UsbEndpoint usbOutEp;
     private volatile boolean usbReading;
     private MediaSession mediaSession;
-
-    private Transformer activeTransformer;
-    private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private Runnable videoProgressTask;
 
     private TextToSpeech tts;
     private boolean ttsReady = false;
@@ -881,114 +871,60 @@ public class MainActivity extends Activity {
             });
         }
 
+        // ==================== 完整 FFmpeg 引擎 ====================
+
         @JavascriptInterface
-        public void compressVideo(String taskId, String optionsJson) {
-            runOnUiThread(() -> {
+        public void ffmpegExec(String taskId, String command) {
+            FFmpegKit.executeAsync(command, session -> {
+                JSONObject res = new JSONObject();
                 try {
-                    cancelVideoInternal();
-                    JSONObject opts = new JSONObject(optionsJson);
-                    File inFile = new File(inputPath);
-                    if (!inFile.exists()) {
-                        JSONObject res = new JSONObject();
-                        res.put("ok", false);
-                        res.put("error", "输入视频不存在或无读取权限: " + inputPath);
-                        postNetResult(taskId, res);
-                        return;
+                    boolean ok = ReturnCode.isSuccess(session.getReturnCode());
+                    res.put("ok", ok);
+                    res.put("returnCode", session.getReturnCode() != null ? session.getReturnCode().getValue() : -1);
+                    if (!ok) {
+                        res.put("error", session.getFailStackTrace() != null ? session.getFailStackTrace() : session.getOutput());
                     }
-                    String inputPath = opts.getString("inputPath");
-                    String outputPath = opts.getString("outputPath");
-                    int height = opts.optInt("height", 720);
-                    long startMs = opts.optLong("startMs", -1);
-                    long endMs = opts.optLong("endMs", -1);
-                    boolean removeAudio = opts.optBoolean("removeAudio", false);
-                    boolean removeVideo = opts.optBoolean("removeVideo", false);
-                    boolean useHevc = opts.optBoolean("hevc", false);
-
-                    File outFile = new File(outputPath);
-                    if (outFile.getParentFile() != null) outFile.getParentFile().mkdirs();
-                    if (outFile.exists()) outFile.delete();
-
-                    MediaItem.Builder itemBuilder = new MediaItem.Builder()
-                            .setUri(Uri.fromFile(new File(inputPath)));
-                    if (startMs >= 0 && endMs > startMs) {
-                        itemBuilder.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
-                                .setStartPositionMs(startMs)
-                                .setEndPositionMs(endMs)
-                                .build());
-                    }
-
-                    EditedMediaItem.Builder editedBuilder = new EditedMediaItem.Builder(itemBuilder.build())
-                            .setRemoveAudio(removeAudio)
-                            .setRemoveVideo(removeVideo);
-                    if (!removeVideo && height > 0) {
-                        editedBuilder.setEffects(new Effects(
-                                Collections.emptyList(),
-                                Collections.singletonList(Presentation.createForHeight(height))));
-                    }
-
-                    Transformer.Builder tb = new Transformer.Builder(MainActivity.this)
-                            .setAudioMimeType(MimeTypes.AUDIO_AAC);
-                    if (!removeVideo) {
-                        tb.setVideoMimeType(useHevc ? MimeTypes.VIDEO_H265 : MimeTypes.VIDEO_H264);
-                    }
-
-                    tb.addListener(new Transformer.Listener() {
-                        @Override
-                        public void onCompleted(Composition composition, ExportResult exportResult) {
-                            stopProgressPoll();
-                            activeTransformer = null;
-                            JSONObject res = new JSONObject();
-                            try {
-                                File f = new File(outputPath);
-                                res.put("ok", true);
-                                res.put("path", outputPath);
-                                res.put("size", f.exists() ? f.length() : 0);
-                                res.put("durationMs", exportResult.durationMs);
-                            } catch (Exception ignored) {}
-                            postNetResult(taskId, res);
-                        }
-
-                        @Override
-                        public void onError(Composition composition, ExportResult exportResult, ExportException e) {
-                            stopProgressPoll();
-                            activeTransformer = null;
-                            JSONObject res = new JSONObject();
-                            try {
-                                res.put("ok", false);
-                                res.put("error", e.getMessage());
-                            } catch (Exception ignored) {}
-                            postNetResult(taskId, res);
-                        }
-                    });
-
-                    activeTransformer = tb.build();
-                    activeTransformer.start(editedBuilder.build(), outputPath);
-
-                    ProgressHolder holder = new ProgressHolder();
-                    videoProgressTask = new Runnable() {
-                        @Override
-                        public void run() {
-                            if (activeTransformer == null) return;
-                            int state = activeTransformer.getProgress(holder);
-                            if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                                evalJs("window.__onAndroidVideoProgress && window.__onAndroidVideoProgress("
-                                        + JSONObject.quote(taskId) + "," + holder.progress + ")");
-                            }
-                            mainHandler.postDelayed(this, 400);
-                        }
-                    };
-                    mainHandler.postDelayed(videoProgressTask, 400);
-                } catch (Throwable e) {
-                    JSONObject res = new JSONObject();
-                    try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
-                    postNetResult(taskId, res);
-                }
+                } catch (Exception ignored) {}
+                postNetResult(taskId, res);
+            }, log -> {
+                evalJs("window.__onAndroidFfmpegLog && window.__onAndroidFfmpegLog("
+                    + JSONObject.quote(taskId) + "," + JSONObject.quote(log.getMessage()) + ")");
+            }, stats -> {
+                JSONObject st = new JSONObject();
+                try {
+                    st.put("timeMs", stats.getTime());
+                    st.put("size", stats.getSize());
+                    st.put("fps", stats.getVideoFps());
+                    st.put("speed", stats.getSpeed());
+                } catch (Exception ignored) {}
+                evalJs("window.__onAndroidFfmpegProgress && window.__onAndroidFfmpegProgress("
+                    + JSONObject.quote(taskId) + "," + st + ")");
             });
         }
 
         @JavascriptInterface
-        public void cancelVideoTask() {
-            runOnUiThread(MainActivity.this::cancelVideoInternal);
+        public void ffmpegCancel() {
+            FFmpegKit.cancel();
+        }
+
+        @JavascriptInterface
+        public void ffprobeInfo(String taskId, String filePath) {
+            netExecutor.execute(() -> {
+                JSONObject res = new JSONObject();
+                try {
+                    MediaInformationSession session = FFprobeKit.getMediaInformation(filePath);
+                    if (session.getMediaInformation() != null && session.getMediaInformation().getAllProperties() != null) {
+                        res.put("ok", true);
+                        res.put("info", session.getMediaInformation().getAllProperties());
+                    } else {
+                        res.put("ok", false);
+                        res.put("error", session.getOutput());
+                    }
+                } catch (Exception e) {
+                    try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+                }
+                postNetResult(taskId, res);
+            });
         }
 
         // ==================== TTS 朗读、语音识别、极速扫码 ====================
@@ -2819,19 +2755,8 @@ public class MainActivity extends Activity {
         if (smbClient != null) { try { smbClient.close(); } catch (Exception ignored) {} smbClient = null; }
     }
 
-    private void stopProgressPoll() {
-        if (videoProgressTask != null) {
-            mainHandler.removeCallbacks(videoProgressTask);
-            videoProgressTask = null;
-        }
-    }
-
     private void cancelVideoInternal() {
-        stopProgressPoll();
-        if (activeTransformer != null) {
-            try { activeTransformer.cancel(); } catch (Exception ignored) {}
-            activeTransformer = null;
-        }
+         FFmpegKit.cancel();
     }
 
     // ==================== Lightweight Local WebDAV Server ====================
