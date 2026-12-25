@@ -87,4 +87,13 @@
             android:name="de.devilapi.html2apk.template.AlarmReceiver"
             android:exported="false" />
     </application>
+    
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 </manifest>
