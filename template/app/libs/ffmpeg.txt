@@ -1,3 +1,4 @@
+https://maven.aliyun.com/repository/public/com/arthenica/ffmpeg-kit-full-gpl/6.0-2/ffmpeg-kit-full-gpl-6.0-2.aar
 https://maven.aliyun.com/repository/public/com/arthenica/ffmpeg-kit-full/6.0-2/ffmpeg-kit-full-6.0-2.aar
 remove 3 files
 jni/armeabi-v7a
