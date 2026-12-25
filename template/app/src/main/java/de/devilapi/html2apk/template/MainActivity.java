@@ -29,6 +29,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -76,6 +77,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Parcelable;
 import android.os.StrictMode;
 import android.os.VibrationAttributes;
@@ -84,6 +87,10 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.style.ForegroundColorSpan;
@@ -114,13 +121,31 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
+import androidx.media3.effect.Presentation;
+import androidx.media3.transformer.Composition;
+import androidx.media3.transformer.EditedMediaItem;
+import androidx.media3.transformer.Effects;
+import androidx.media3.transformer.ExportException;
+import androidx.media3.transformer.ExportResult;
+import androidx.media3.transformer.ProgressHolder;
+import androidx.media3.transformer.Transformer;
 import androidx.webkit.WebViewAssetLoader;
+import androidx.work.Data;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.ExistingWorkPolicy;
+import androidx.work.OneTimeWorkRequest;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
 
 import com.emc.ecs.nfsclient.nfs.io.Nfs3File;
 import com.emc.ecs.nfsclient.nfs.io.NfsFileInputStream;
 import com.emc.ecs.nfsclient.nfs.io.NfsFileOutputStream;
 import com.emc.ecs.nfsclient.nfs.nfs3.Nfs3;
 import com.emc.ecs.nfsclient.rpc.CredentialUnix;
+import com.google.zxing.integration.android.IntentIntegrator;
+import com.google.zxing.integration.android.IntentResult;
 import com.hierynomus.msdtyp.AccessMask;
 import com.hierynomus.msfscc.FileAttributes;
 import com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation;
@@ -165,6 +190,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -270,7 +296,7 @@ public class MainActivity extends Activity {
     private final ConcurrentHashMap<String, DatagramSocket> udpSockets = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, SQLiteDatabase> sqliteDbs = new ConcurrentHashMap<>();
 
-    // Hardware: Bluetooth, NFC, USB, MediaSession
+    // Hardware: Bluetooth, NFC, USB, MediaSession, Video, TTS/STT
     private BluetoothAdapter btAdapter;
     private BluetoothLeScanner bleScanner;
     private ScanCallback bleScanCallback;
@@ -284,6 +310,14 @@ public class MainActivity extends Activity {
     private UsbEndpoint usbOutEp;
     private volatile boolean usbReading;
     private MediaSession mediaSession;
+
+    private Transformer activeTransformer;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable videoProgressTask;
+
+    private TextToSpeech tts;
+    private boolean ttsReady = false;
+    private SpeechRecognizer speechRecognizer;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -625,7 +659,7 @@ public class MainActivity extends Activity {
             return obj.toString();
         }
 
-        // ==================== 后台防杀保活、通知、定时任务 ====================
+        // ==================== 后台防杀保活、通知、定时任务、WorkManager ====================
 
         @JavascriptInterface
         public void startKeepAlive(String title, String text) {
@@ -697,7 +731,33 @@ public class MainActivity extends Activity {
             am.cancel(pi);
         }
 
-        // ==================== 悬浮窗、无障碍、桌面小组件、锁屏媒体控制 ====================
+        @JavascriptInterface
+        public void scheduleSilentWork(String workName, long delayMinutes, long repeatMinutes, String jsOrUrl, boolean isUrl) {
+            SharedPreferences sp = getSharedPreferences("html2apk_work", Context.MODE_PRIVATE);
+            sp.edit().putString(workName + "_content", jsOrUrl).putBoolean(workName + "_isUrl", isUrl).apply();
+
+            Data input = new Data.Builder().putString("workName", workName).build();
+            WorkManager wm = WorkManager.getInstance(MainActivity.this);
+            if (repeatMinutes >= 15) {
+                PeriodicWorkRequest req = new PeriodicWorkRequest.Builder(SilentWorker.class, repeatMinutes, TimeUnit.MINUTES)
+                        .setInputData(input)
+                        .build();
+                wm.enqueueUniquePeriodicWork(workName, ExistingPeriodicWorkPolicy.UPDATE, req);
+            } else {
+                OneTimeWorkRequest req = new OneTimeWorkRequest.Builder(SilentWorker.class)
+                        .setInitialDelay(Math.max(0, delayMinutes), TimeUnit.MINUTES)
+                        .setInputData(input)
+                        .build();
+                wm.enqueueUniqueWork(workName, ExistingWorkPolicy.REPLACE, req);
+            }
+        }
+
+        @JavascriptInterface
+        public void cancelSilentWork(String workName) {
+            WorkManager.getInstance(MainActivity.this).cancelUniqueWork(workName);
+        }
+
+        // ==================== 悬浮窗、无障碍、桌面小组件、锁屏媒体、视频硬件压缩 ====================
 
         @JavascriptInterface
         public boolean hasOverlayPermission() {
@@ -812,6 +872,195 @@ public class MainActivity extends Activity {
                         .setState(isPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, positionMs, 1.0f)
                         .build());
                 mediaSession.setActive(true);
+            });
+        }
+
+        @JavascriptInterface
+        public void compressVideo(String taskId, String optionsJson) {
+            runOnUiThread(() -> {
+                try {
+                    cancelVideoInternal();
+                    JSONObject opts = new JSONObject(optionsJson);
+                    String inputPath = opts.getString("inputPath");
+                    String outputPath = opts.getString("outputPath");
+                    int height = opts.optInt("height", 720);
+                    long startMs = opts.optLong("startMs", -1);
+                    long endMs = opts.optLong("endMs", -1);
+                    boolean removeAudio = opts.optBoolean("removeAudio", false);
+                    boolean removeVideo = opts.optBoolean("removeVideo", false);
+                    boolean useHevc = opts.optBoolean("hevc", false);
+
+                    File outFile = new File(outputPath);
+                    if (outFile.getParentFile() != null) outFile.getParentFile().mkdirs();
+                    if (outFile.exists()) outFile.delete();
+
+                    MediaItem.Builder itemBuilder = new MediaItem.Builder()
+                            .setUri(Uri.fromFile(new File(inputPath)));
+                    if (startMs >= 0 && endMs > startMs) {
+                        itemBuilder.setClippingConfiguration(new MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(startMs)
+                                .setEndPositionMs(endMs)
+                                .build());
+                    }
+
+                    EditedMediaItem.Builder editedBuilder = new EditedMediaItem.Builder(itemBuilder.build())
+                            .setRemoveAudio(removeAudio)
+                            .setRemoveVideo(removeVideo);
+                    if (!removeVideo && height > 0) {
+                        editedBuilder.setEffects(new Effects(
+                                Collections.emptyList(),
+                                Collections.singletonList(Presentation.createForHeight(height))));
+                    }
+
+                    Transformer.Builder tb = new Transformer.Builder(MainActivity.this)
+                            .setAudioMimeType(MimeTypes.AUDIO_AAC);
+                    if (!removeVideo) {
+                        tb.setVideoMimeType(useHevc ? MimeTypes.VIDEO_H265 : MimeTypes.VIDEO_H264);
+                    }
+
+                    tb.addListener(new Transformer.Listener() {
+                        @Override
+                        public void onCompleted(Composition composition, ExportResult exportResult) {
+                            stopProgressPoll();
+                            activeTransformer = null;
+                            JSONObject res = new JSONObject();
+                            try {
+                                File f = new File(outputPath);
+                                res.put("ok", true);
+                                res.put("path", outputPath);
+                                res.put("size", f.exists() ? f.length() : 0);
+                                res.put("durationMs", exportResult.durationMs);
+                            } catch (Exception ignored) {}
+                            postNetResult(taskId, res);
+                        }
+
+                        @Override
+                        public void onError(Composition composition, ExportResult exportResult, ExportException e) {
+                            stopProgressPoll();
+                            activeTransformer = null;
+                            JSONObject res = new JSONObject();
+                            try {
+                                res.put("ok", false);
+                                res.put("error", e.getMessage());
+                            } catch (Exception ignored) {}
+                            postNetResult(taskId, res);
+                        }
+                    });
+
+                    activeTransformer = tb.build();
+                    activeTransformer.start(editedBuilder.build(), outputPath);
+
+                    ProgressHolder holder = new ProgressHolder();
+                    videoProgressTask = new Runnable() {
+                        @Override
+                        public void run() {
+                            if (activeTransformer == null) return;
+                            int state = activeTransformer.getProgress(holder);
+                            if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                evalJs("window.__onAndroidVideoProgress && window.__onAndroidVideoProgress("
+                                        + JSONObject.quote(taskId) + "," + holder.progress + ")");
+                            }
+                            mainHandler.postDelayed(this, 400);
+                        }
+                    };
+                    mainHandler.postDelayed(videoProgressTask, 400);
+                } catch (Exception e) {
+                    JSONObject res = new JSONObject();
+                    try { res.put("ok", false); res.put("error", e.getMessage()); } catch (Exception ignored) {}
+                    postNetResult(taskId, res);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void cancelVideoTask() {
+            runOnUiThread(MainActivity.this::cancelVideoInternal);
+        }
+
+        // ==================== TTS 朗读、语音识别、极速扫码 ====================
+
+        @JavascriptInterface
+        public void ttsSpeak(String text, float rate, float pitch) {
+            runOnUiThread(() -> {
+                if (tts == null) {
+                    tts = new TextToSpeech(MainActivity.this, status -> {
+                        if (status == TextToSpeech.SUCCESS) {
+                            ttsReady = true;
+                            tts.setLanguage(Locale.getDefault());
+                            tts.setSpeechRate(rate > 0 ? rate : 1.0f);
+                            tts.setPitch(pitch > 0 ? pitch : 1.0f);
+                            tts.speak(text != null ? text : "", TextToSpeech.QUEUE_FLUSH, null, "tts_1");
+                        }
+                    });
+                } else if (ttsReady) {
+                    tts.setSpeechRate(rate > 0 ? rate : 1.0f);
+                    tts.setPitch(pitch > 0 ? pitch : 1.0f);
+                    tts.speak(text != null ? text : "", TextToSpeech.QUEUE_FLUSH, null, "tts_1");
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void ttsStop() {
+            if (tts != null) tts.stop();
+        }
+
+        @JavascriptInterface
+        public void startSpeechRecognize(String langTag) {
+            runOnUiThread(() -> {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    MainActivity.this.requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_PERMISSIONS);
+                    evalJs("window.__onAndroidSpeech && window.__onAndroidSpeech({ok:false,error:'请先授予录音权限'})");
+                    return;
+                }
+                if (speechRecognizer != null) {
+                    try { speechRecognizer.destroy(); } catch (Exception ignored) {}
+                }
+                speechRecognizer = SpeechRecognizer.createSpeechRecognizer(MainActivity.this);
+                speechRecognizer.setRecognitionListener(new RecognitionListener() {
+                    @Override public void onReadyForSpeech(Bundle params) {}
+                    @Override public void onBeginningOfSpeech() {}
+                    @Override public void onRmsChanged(float rmsdB) {}
+                    @Override public void onBufferReceived(byte[] buffer) {}
+                    @Override public void onEndOfSpeech() {}
+                    @Override public void onPartialResults(Bundle partialResults) {}
+                    @Override public void onEvent(int eventType, Bundle params) {}
+                    @Override
+                    public void onError(int error) {
+                        evalJs("window.__onAndroidSpeech && window.__onAndroidSpeech({ok:false,error:'识别错误:" + error + "'})");
+                    }
+                    @Override
+                    public void onResults(Bundle results) {
+                        ArrayList<String> list = results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                        String text = (list != null && !list.isEmpty()) ? list.get(0) : "";
+                        JSONObject o = new JSONObject();
+                        try { o.put("ok", true); o.put("text", text); } catch (Exception ignored) {}
+                        evalJs("window.__onAndroidSpeech && window.__onAndroidSpeech(" + o + ")");
+                    }
+                });
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE,
+                        (langTag != null && !langTag.isEmpty()) ? langTag : Locale.getDefault().toLanguageTag());
+                speechRecognizer.startListening(intent);
+            });
+        }
+
+        @JavascriptInterface
+        public void stopSpeechRecognize() {
+            runOnUiThread(() -> {
+                if (speechRecognizer != null) speechRecognizer.stopListening();
+            });
+        }
+
+        @JavascriptInterface
+        public void scanQrCode(String prompt) {
+            runOnUiThread(() -> {
+                IntentIntegrator integrator = new IntentIntegrator(MainActivity.this);
+                integrator.setPrompt(prompt != null && !prompt.isEmpty() ? prompt : "请对准二维码或条形码");
+                integrator.setBeepEnabled(true);
+                integrator.setOrientationLocked(false);
+                integrator.initiateScan();
             });
         }
 
@@ -2550,6 +2799,21 @@ public class MainActivity extends Activity {
         if (smbClient != null) { try { smbClient.close(); } catch (Exception ignored) {} smbClient = null; }
     }
 
+    private void stopProgressPoll() {
+        if (videoProgressTask != null) {
+            mainHandler.removeCallbacks(videoProgressTask);
+            videoProgressTask = null;
+        }
+    }
+
+    private void cancelVideoInternal() {
+        stopProgressPoll();
+        if (activeTransformer != null) {
+            try { activeTransformer.cancel(); } catch (Exception ignored) {}
+            activeTransformer = null;
+        }
+    }
+
     // ==================== Lightweight Local WebDAV Server ====================
 
     private static class LocalWebDavServer {
@@ -3187,6 +3451,22 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        IntentResult scanResult = IntentIntegrator.parseActivityResult(requestCode, resultCode, data);
+        if (scanResult != null) {
+            JSONObject res = new JSONObject();
+            try {
+                if (scanResult.getContents() != null) {
+                    res.put("ok", true);
+                    res.put("text", scanResult.getContents());
+                    res.put("format", scanResult.getFormatName());
+                } else {
+                    res.put("ok", false);
+                    res.put("error", "已取消扫码");
+                }
+            } catch (Exception ignored) {}
+            evalJs("window.__onAndroidScan && window.__onAndroidScan(" + res + ")");
+            return;
+        }
         if (requestCode == REQUEST_CAMERA) { handleCameraResult(resultCode, data); return; }
         if (requestCode != REQUEST_FILES || filesCallback == null) { super.onActivityResult(requestCode, resultCode, data); return; }
         filesCallback.onReceiveValue(pickedFiles(resultCode, data));
@@ -3248,6 +3528,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         activeInstance = null;
+        cancelVideoInternal();
+        if (tts != null) { tts.stop(); tts.shutdown(); tts = null; }
+        if (speechRecognizer != null) { speechRecognizer.destroy(); speechRecognizer = null; }
         if (sensorManager != null) { for (SensorEventListener l : sensorListeners.values()) sensorManager.unregisterListener(l); sensorListeners.clear(); }
         if (mediaRecorder != null) { try { mediaRecorder.stop(); } catch (Exception ignored) {} mediaRecorder.release(); mediaRecorder = null; }
         if (webDavServer != null) { webDavServer.stop(); webDavServer = null; }
