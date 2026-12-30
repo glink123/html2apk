@@ -3514,7 +3514,25 @@ public class MainActivity extends Activity {
         });
         smbExecutor.execute(this::closeSmbInternal);
         netExecutor.shutdownNow(); ftpExecutor.shutdown(); sftpExecutor.shutdown(); smbExecutor.shutdown(); nfsExecutor.shutdown();
+        if (browserManager != null) {
+            browserManager.cleanupOnExit();
+        }
         super.onDestroy();
+    }
+
+    public boolean launchFileChooser(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
+        if (filesCallback != null) filesCallback.onReceiveValue(null);
+        filesCallback = callback;
+        Intent intent = params.createIntent();
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,
+                params.getMode() == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE);
+        try {
+            startActivityForResult(intent, REQUEST_FILES);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            filesCallback = null;
+            return false;
+        }
     }
 
     @Override
