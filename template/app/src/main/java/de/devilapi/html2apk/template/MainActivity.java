@@ -234,6 +234,7 @@ public class MainActivity extends Activity {
     private ProgressBar progressBar;
     private View errorView;
     private Downloads downloads;
+    private BrowserManager browserManager;
 
     private int color;
     private int barTextColor;
@@ -385,6 +386,20 @@ public class MainActivity extends Activity {
         configureWebView(config);
 
         root = new FrameLayout(this);
+        FrameLayout tabContainer = new FrameLayout(this);
+        root.addView(tabContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(webView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout fullscreenContainer = new FrameLayout(this);
+        fullscreenContainer.setBackgroundColor(Color.BLACK);
+        fullscreenContainer.setVisibility(View.GONE);
+        root.addView(fullscreenContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        browserManager = new BrowserManager(this, webView, tabContainer, fullscreenContainer);
+        webView.addJavascriptInterface(browserManager, "BrowserNative");
+        browserManager.createTab("", true);
         root.addView(webView);
         if (config.optBoolean("progressBar", false)) {
             progressBar = buildProgressBar();
@@ -3506,6 +3521,7 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (videoView != null) webView.getWebChromeClient().onHideCustomView();
+        else if (browserManager != null && browserManager.handleBackPress()) return;
         else if (webView.canGoBack()) webView.goBack();
         else super.onBackPressed();
     }
