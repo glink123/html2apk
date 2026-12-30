@@ -400,7 +400,6 @@ public class MainActivity extends Activity {
         browserManager = new BrowserManager(this, webView, tabContainer, fullscreenContainer);
         webView.addJavascriptInterface(browserManager, "BrowserNative");
         browserManager.createTab("", true);
-        root.addView(webView);
         if (config.optBoolean("progressBar", false)) {
             progressBar = buildProgressBar();
             root.addView(progressBar);
