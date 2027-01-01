@@ -41,6 +41,7 @@ import android.webkit.PermissionRequest;
 import android.webkit.SslErrorHandler;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
+import android.webkit.WebBackForwardList;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -337,7 +338,6 @@ public class BrowserManager {
                     topBarContainer.setElevation(dp(Math.max(0, cfg.optInt("elevation", 2))));
                 }
 
-                // 行高应用
                 ViewGroup.LayoutParams expLp = topExpandedRow.getLayoutParams();
                 expLp.height = dp(topBarHeightDp);
                 topExpandedRow.setLayoutParams(expLp);
@@ -350,7 +350,6 @@ public class BrowserManager {
                 pillLp.height = dp(pillHeightDp);
                 topPillBox.setLayoutParams(pillLp);
 
-                // 颜色
                 if (cfg.has("bgColor")) {
                     topBarContainer.setBackgroundColor(Color.parseColor(cfg.getString("bgColor")));
                 }
@@ -378,7 +377,6 @@ public class BrowserManager {
                     actionIconColorInt = Color.parseColor(cfg.getString("iconColor"));
                 }
 
-                // 字号与提示文案
                 if (cfg.has("titleSize")) {
                     topTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) cfg.getDouble("titleSize"));
                 }
@@ -398,7 +396,6 @@ public class BrowserManager {
                     searchEngineUrl = cfg.getString("searchEngine");
                 }
 
-                // 图标与按钮尺寸
                 if (cfg.has("shieldSize") || cfg.has("shieldGap")) {
                     shieldSizeDp = Math.max(12, cfg.optInt("shieldSize", shieldSizeDp));
                     shieldGapDp = Math.max(0, cfg.optInt("shieldGap", shieldGapDp));
@@ -535,6 +532,19 @@ public class BrowserManager {
                 TypedValue.COMPLEX_UNIT_DIP, value, activity.getResources().getDisplayMetrics());
     }
 
+    private boolean canReallyGoBack(TabItem tab) {
+        if (tab == null || tab.isHome || tab.webView == null || !tab.webView.canGoBack()) {
+            return false;
+        }
+        WebBackForwardList list = tab.webView.copyBackForwardList();
+        int prevIdx = list.getCurrentIndex() - 1;
+        if (prevIdx >= 0) {
+            String prevUrl = list.getItemAtIndex(prevIdx).getUrl();
+            return !"about:blank".equals(prevUrl);
+        }
+        return false;
+    }
+
     @JavascriptInterface
     public String createTab(String url, boolean switchToIt) {
         final String id = "tab_" + (tabCounter++);
@@ -653,7 +663,7 @@ public class BrowserManager {
     public void goBack() {
         activity.runOnUiThread(() -> {
             TabItem active = getActiveTab();
-            if (active != null && !active.isHome && active.webView.canGoBack()) {
+            if (canReallyGoBack(active)) {
                 active.webView.goBack();
             } else {
                 goHome();
@@ -825,7 +835,7 @@ public class BrowserManager {
         }
         TabItem active = getActiveTab();
         if (active != null && !active.isHome && !isUiExpanded) {
-            if (active.webView.canGoBack()) {
+            if (canReallyGoBack(active)) {
                 active.webView.goBack();
                 return true;
             } else {
@@ -980,7 +990,10 @@ public class BrowserManager {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                if ("about:blank".equals(url)) return;
+                if ("about:blank".equals(url)) {
+                    if (tab.isHome) view.clearHistory();
+                    return;
+                }
                 tab.url = url;
                 if (tab.id.equals(activeTabId)) {
                     updateTopBarTitle(tab);
@@ -1289,7 +1302,7 @@ public class BrowserManager {
             o.put("title", active.title);
             o.put("progress", active.progress);
             o.put("isHome", active.isHome);
-            o.put("canGoBack", !active.isHome && active.webView.canGoBack());
+            o.put("canGoBack", canReallyGoBack(active));
             o.put("canGoForward", !active.isHome && active.webView.canGoForward());
             o.put("blockedCount", blockedCount);
             dispatchJs("state", o.toString());
