@@ -82,6 +82,9 @@ public class BrowserManager {
     private TextView topTitleView;
     private TextView topCompactTitleView;
     private EditText topUrlInput;
+    private ImageView topShieldIcon;
+    private ImageView topSmallShield;
+    private ImageView topGoBtn;
     private ImageView topBookmarkBtn;
     private ImageView topRefreshBtn;
 
@@ -124,6 +127,7 @@ public class BrowserManager {
         String thumbBase64 = null;
         int progress = 100;
         boolean isHome = true;
+        boolean hasSslError = false;
         WebView webView;
     }
 
@@ -132,6 +136,7 @@ public class BrowserManager {
         this.uiWebView = uiWebView;
         this.tabContainer = tabContainer;
         this.fullscreenContainer = fullscreenContainer;
+        this.uiWebView.setBackgroundColor(Color.TRANSPARENT);
         initTopBar();
     }
 
@@ -141,25 +146,26 @@ public class BrowserManager {
         topBarContainer.setElevation(dp(2));
         topBarContainer.setVisibility(View.GONE);
 
-        // 1. 展开态（绿盾 + 灰色圆角胶囊[标题/输入框 + 书签 + 刷新]）
+        // 1. 展开态（绿盾 + 灰色圆角胶囊[标题/输入框 + 回车 + 书签 + 刷新]）
         topExpandedRow = new LinearLayout(activity);
         topExpandedRow.setOrientation(LinearLayout.HORIZONTAL);
         topExpandedRow.setGravity(Gravity.CENTER_VERTICAL);
-        topExpandedRow.setPadding(dp(12), dp(7), dp(12), dp(7));
+        topExpandedRow.setPadding(dp(12), dp(8), dp(12), dp(8));
 
-        ImageView shieldIcon = new ImageView(activity);
-        shieldIcon.setImageDrawable(createShieldDrawable(dp(22)));
-        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(22), dp(22));
-        shieldLp.rightMargin = dp(10);
-        topExpandedRow.addView(shieldIcon, shieldLp);
+        topShieldIcon = new ImageView(activity);
+        topShieldIcon.setImageDrawable(createShieldDrawable(dp(30)));
+        topShieldIcon.setVisibility(View.GONE);
+        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(30), dp(36));
+        shieldLp.rightMargin = dp(8);
+        topExpandedRow.addView(topShieldIcon, shieldLp);
 
         topPillBox = new LinearLayout(activity);
         topPillBox.setOrientation(LinearLayout.HORIZONTAL);
         topPillBox.setGravity(Gravity.CENTER_VERTICAL);
-        topPillBox.setPadding(dp(14), 0, dp(8), 0);
+        topPillBox.setPadding(dp(14), 0, dp(6), 0);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setColor(Color.parseColor("#F2F3F5"));
-        pillBg.setCornerRadius(dp(19));
+        pillBg.setCornerRadius(dp(18));
         topPillBox.setBackground(pillBg);
 
         topTitleView = new TextView(activity);
@@ -169,8 +175,7 @@ public class BrowserManager {
         topTitleView.setEllipsize(TextUtils.TruncateAt.END);
         topTitleView.setGravity(Gravity.CENTER_VERTICAL);
         topTitleView.setOnClickListener(v -> enterUrlEditMode());
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        topPillBox.addView(topTitleView, titleLp);
+        topPillBox.addView(topTitleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
         topUrlInput = new EditText(activity);
         topUrlInput.setHint("输入网址或百度搜索...");
@@ -192,11 +197,19 @@ public class BrowserManager {
         });
         topUrlInput.setOnFocusChangeListener((v, hasFocus) -> {
             if (!hasFocus && isEditingUrl) {
-                exitUrlEditMode();
+                topBarContainer.postDelayed(() -> {
+                    if (isEditingUrl && !topUrlInput.hasFocus()) exitUrlEditMode();
+                }, 150);
             }
         });
-        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        topPillBox.addView(topUrlInput, inputLp);
+        topPillBox.addView(topUrlInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+
+        topGoBtn = new ImageView(activity);
+        topGoBtn.setImageDrawable(createEnterDrawable(dp(20)));
+        topGoBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        topGoBtn.setVisibility(View.GONE);
+        topGoBtn.setOnClickListener(v -> submitTopUrl());
+        topPillBox.addView(topGoBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         topBookmarkBtn = new ImageView(activity);
         topBookmarkBtn.setImageDrawable(createBookmarkAddDrawable(dp(20)));
@@ -211,9 +224,9 @@ public class BrowserManager {
         topPillBox.addView(topRefreshBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         topExpandedRow.addView(topPillBox, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
 
-        // 2. 下滑收起态（居中：小绿盾 + 网页标题，点击直接进入网址输入）
+        // 2. 下滑收起态（居中：小绿盾[仅HTTPS安全时显示] + 网页标题，点击直接进入网址输入）
         topCompactRow = new LinearLayout(activity);
         topCompactRow.setOrientation(LinearLayout.HORIZONTAL);
         topCompactRow.setGravity(Gravity.CENTER);
@@ -224,11 +237,12 @@ public class BrowserManager {
             enterUrlEditMode();
         });
 
-        ImageView smallShield = new ImageView(activity);
-        smallShield.setImageDrawable(createShieldDrawable(dp(15)));
+        topSmallShield = new ImageView(activity);
+        topSmallShield.setImageDrawable(createShieldDrawable(dp(15)));
+        topSmallShield.setVisibility(View.GONE);
         LinearLayout.LayoutParams smallShieldLp = new LinearLayout.LayoutParams(dp(15), dp(15));
         smallShieldLp.rightMargin = dp(5);
-        topCompactRow.addView(smallShield, smallShieldLp);
+        topCompactRow.addView(topSmallShield, smallShieldLp);
 
         topCompactTitleView = new TextView(activity);
         topCompactTitleView.setTextColor(Color.parseColor("#555960"));
@@ -259,6 +273,7 @@ public class BrowserManager {
         topBookmarkBtn.setVisibility(View.GONE);
         topRefreshBtn.setVisibility(View.GONE);
         topUrlInput.setVisibility(View.VISIBLE);
+        topGoBtn.setVisibility(View.VISIBLE);
         topUrlInput.requestFocus();
         topUrlInput.selectAll();
         InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -269,6 +284,7 @@ public class BrowserManager {
         isEditingUrl = false;
         topUrlInput.clearFocus();
         topUrlInput.setVisibility(View.GONE);
+        topGoBtn.setVisibility(View.GONE);
         topTitleView.setVisibility(View.VISIBLE);
         topBookmarkBtn.setVisibility(View.VISIBLE);
         topRefreshBtn.setVisibility(View.VISIBLE);
@@ -296,6 +312,11 @@ public class BrowserManager {
         if (TextUtils.isEmpty(display)) display = "加载中...";
         topTitleView.setText(display);
         topCompactTitleView.setText(display);
+
+        boolean isSecure = !tab.isHome && !tab.hasSslError && tab.url != null && tab.url.startsWith("https://");
+        int shieldVis = isSecure ? View.VISIBLE : View.GONE;
+        if (topShieldIcon != null) topShieldIcon.setVisibility(shieldVis);
+        if (topSmallShield != null) topSmallShield.setVisibility(shieldVis);
     }
 
     private void submitTopUrl() {
@@ -347,6 +368,7 @@ public class BrowserManager {
                 setUiExpandedInternal(true);
             }
             notifyTabsChanged();
+            notifyStateChanged();
         });
         return id;
     }
@@ -418,6 +440,7 @@ public class BrowserManager {
             TabItem active = getActiveTab();
             if (active != null) {
                 active.isHome = true;
+                active.hasSslError = false;
                 active.title = "主页";
                 active.url = "";
                 active.thumbBase64 = null;
@@ -451,8 +474,7 @@ public class BrowserManager {
     public void goForward() {
         activity.runOnUiThread(() -> {
             TabItem active = getActiveTab();
-            if (active != null && active.webView.canGoForward()) {
-                active.isHome = false;
+            if (active != null && !active.isHome && active.webView.canGoForward()) {
                 setTopBarCompact(false);
                 setUiExpandedInternal(false);
                 active.webView.goForward();
@@ -717,7 +739,7 @@ public class BrowserManager {
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(wv, true);
 
-        // 下滑超过 30dp 自动收起顶部细栏，不上滑恢复（点击细栏触发输入）
+        // 下滑超过 32dp 自动收起顶部细栏，不上滑恢复（点击细栏触发输入）
         wv.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
             if (!tab.id.equals(activeTabId) || tab.isHome || isUiExpanded) return;
             if (scrollY - oldScrollY > 6 && scrollY > dp(32)) {
@@ -757,6 +779,7 @@ public class BrowserManager {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if ("about:blank".equals(url)) return;
+                tab.hasSslError = false;
                 tab.url = url;
                 tab.isHome = false;
                 if (tab.id.equals(activeTabId)) {
@@ -812,7 +835,11 @@ public class BrowserManager {
                 activity.runOnUiThread(() -> new AlertDialog.Builder(activity)
                         .setTitle("安全证书提醒")
                         .setMessage("该网站的安全证书不受系统信任（常见于内网 NAS / 路由器自签名证书），是否继续访问？")
-                        .setPositiveButton("继续访问", (d, w) -> handler.proceed())
+                        .setPositiveButton("继续访问", (d, w) -> {
+                            tab.hasSslError = true;
+                            updateTopBarTitle(tab);
+                            handler.proceed();
+                        })
                         .setNegativeButton("取消", (d, w) -> handler.cancel())
                         .show());
             }
@@ -988,6 +1015,7 @@ public class BrowserManager {
 
     private void loadUrlInTab(TabItem tab, String url) {
         tab.isHome = false;
+        tab.hasSslError = false;
         tab.url = url;
         tab.title = url;
         if (tab.id.equals(activeTabId)) {
@@ -1112,6 +1140,41 @@ public class BrowserManager {
                 bolt.close();
                 p.setColor(Color.WHITE);
                 c.drawPath(bolt, p);
+                c.restore();
+            }
+            @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
+            @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+            @Override public int getIntrinsicWidth() { return sizePx; }
+            @Override public int getIntrinsicHeight() { return sizePx; }
+        };
+    }
+
+    private Drawable createEnterDrawable(int sizePx) {
+        return new Drawable() {
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            {
+                p.setStyle(Paint.Style.STROKE);
+                p.setColor(Color.parseColor("#33363B"));
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+            }
+            @Override
+            public void draw(Canvas c) {
+                float s = sizePx / 24f;
+                c.save();
+                c.scale(s, s);
+                p.setStrokeWidth(1.9f);
+                Path path = new Path();
+                path.moveTo(19, 6);
+                path.lineTo(19, 13);
+                path.lineTo(6, 13);
+                c.drawPath(path, p);
+                Path arrow = new Path();
+                arrow.moveTo(10, 9);
+                arrow.lineTo(6, 13);
+                arrow.lineTo(10, 17);
+                c.drawPath(arrow, p);
                 c.restore();
             }
             @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
