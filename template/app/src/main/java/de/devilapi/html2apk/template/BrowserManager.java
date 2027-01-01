@@ -2,6 +2,7 @@ package de.devilapi.html2apk.template;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
 import android.content.ClipData;
@@ -9,16 +10,29 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Message;
 import android.text.InputType;
+import android.text.TextUtils;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.HttpAuthHandler;
@@ -31,18 +45,23 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -56,6 +75,20 @@ public class BrowserManager {
     private final FrameLayout tabContainer;
     private final FrameLayout fullscreenContainer;
 
+    private FrameLayout topBarContainer;
+    private LinearLayout topExpandedRow;
+    private LinearLayout topCompactRow;
+    private LinearLayout topPillBox;
+    private TextView topTitleView;
+    private TextView topCompactTitleView;
+    private EditText topUrlInput;
+    private ImageView topBookmarkBtn;
+    private ImageView topRefreshBtn;
+
+    private boolean isTopCompact = false;
+    private boolean isEditingUrl = false;
+    private boolean isUiExpanded = true;
+
     private final List<TabItem> tabs = new ArrayList<>();
     private String activeTabId = null;
     private int tabCounter = 1;
@@ -64,11 +97,13 @@ public class BrowserManager {
     private boolean desktopMode = false;
     private boolean blockAppJump = true;
     private boolean darkMode = false;
+    private int exitCleanMode = 2; // 0=不清理, 1=仅清缓存, 2=彻底清空(如新装)
     private int blockedCount = 0;
 
     private View customView = null;
     private WebChromeClient.CustomViewCallback customViewCallback = null;
 
+    private static final String SEARCH_ENGINE = "https://www.baidu.com/s?wd=";
     private static final String MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
     private static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
@@ -85,7 +120,8 @@ public class BrowserManager {
     static class TabItem {
         String id;
         String url = "";
-        String title = "新标签页";
+        String title = "主页";
+        String thumbBase64 = null;
         int progress = 100;
         boolean isHome = true;
         WebView webView;
@@ -96,12 +132,204 @@ public class BrowserManager {
         this.uiWebView = uiWebView;
         this.tabContainer = tabContainer;
         this.fullscreenContainer = fullscreenContainer;
+        initTopBar();
+    }
+
+    private void initTopBar() {
+        topBarContainer = new FrameLayout(activity);
+        topBarContainer.setBackgroundColor(Color.WHITE);
+        topBarContainer.setElevation(dp(2));
+        topBarContainer.setVisibility(View.GONE);
+
+        // 1. 展开态（绿盾 + 灰色圆角胶囊[标题/输入框 + 书签 + 刷新]）
+        topExpandedRow = new LinearLayout(activity);
+        topExpandedRow.setOrientation(LinearLayout.HORIZONTAL);
+        topExpandedRow.setGravity(Gravity.CENTER_VERTICAL);
+        topExpandedRow.setPadding(dp(12), dp(7), dp(12), dp(7));
+
+        ImageView shieldIcon = new ImageView(activity);
+        shieldIcon.setImageDrawable(createShieldDrawable(dp(22)));
+        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(22), dp(22));
+        shieldLp.rightMargin = dp(10);
+        topExpandedRow.addView(shieldIcon, shieldLp);
+
+        topPillBox = new LinearLayout(activity);
+        topPillBox.setOrientation(LinearLayout.HORIZONTAL);
+        topPillBox.setGravity(Gravity.CENTER_VERTICAL);
+        topPillBox.setPadding(dp(14), 0, dp(8), 0);
+        GradientDrawable pillBg = new GradientDrawable();
+        pillBg.setColor(Color.parseColor("#F2F3F5"));
+        pillBg.setCornerRadius(dp(19));
+        topPillBox.setBackground(pillBg);
+
+        topTitleView = new TextView(activity);
+        topTitleView.setTextColor(Color.parseColor("#222222"));
+        topTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        topTitleView.setSingleLine(true);
+        topTitleView.setEllipsize(TextUtils.TruncateAt.END);
+        topTitleView.setGravity(Gravity.CENTER_VERTICAL);
+        topTitleView.setOnClickListener(v -> enterUrlEditMode());
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        topPillBox.addView(topTitleView, titleLp);
+
+        topUrlInput = new EditText(activity);
+        topUrlInput.setHint("输入网址或百度搜索...");
+        topUrlInput.setHintTextColor(Color.parseColor("#888C94"));
+        topUrlInput.setTextColor(Color.parseColor("#222222"));
+        topUrlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        topUrlInput.setSingleLine(true);
+        topUrlInput.setBackground(null);
+        topUrlInput.setImeOptions(EditorInfo.IME_ACTION_GO);
+        topUrlInput.setSelectAllOnFocus(true);
+        topUrlInput.setVisibility(View.GONE);
+        topUrlInput.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEARCH
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                submitTopUrl();
+                return true;
+            }
+            return false;
+        });
+        topUrlInput.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus && isEditingUrl) {
+                exitUrlEditMode();
+            }
+        });
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        topPillBox.addView(topUrlInput, inputLp);
+
+        topBookmarkBtn = new ImageView(activity);
+        topBookmarkBtn.setImageDrawable(createBookmarkAddDrawable(dp(20)));
+        topBookmarkBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        topBookmarkBtn.setOnClickListener(v -> dispatchJs("addBookmark", "{}"));
+        topPillBox.addView(topBookmarkBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        topRefreshBtn = new ImageView(activity);
+        topRefreshBtn.setImageDrawable(createRefreshDrawable(dp(20)));
+        topRefreshBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        topRefreshBtn.setOnClickListener(v -> reload());
+        topPillBox.addView(topRefreshBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        topExpandedRow.addView(topPillBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+
+        // 2. 下滑收起态（居中：小绿盾 + 网页标题，点击直接进入网址输入）
+        topCompactRow = new LinearLayout(activity);
+        topCompactRow.setOrientation(LinearLayout.HORIZONTAL);
+        topCompactRow.setGravity(Gravity.CENTER);
+        topCompactRow.setPadding(dp(16), 0, dp(16), 0);
+        topCompactRow.setVisibility(View.GONE);
+        topCompactRow.setOnClickListener(v -> {
+            setTopBarCompact(false);
+            enterUrlEditMode();
+        });
+
+        ImageView smallShield = new ImageView(activity);
+        smallShield.setImageDrawable(createShieldDrawable(dp(15)));
+        LinearLayout.LayoutParams smallShieldLp = new LinearLayout.LayoutParams(dp(15), dp(15));
+        smallShieldLp.rightMargin = dp(5);
+        topCompactRow.addView(smallShield, smallShieldLp);
+
+        topCompactTitleView = new TextView(activity);
+        topCompactTitleView.setTextColor(Color.parseColor("#555960"));
+        topCompactTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        topCompactTitleView.setSingleLine(true);
+        topCompactTitleView.setEllipsize(TextUtils.TruncateAt.END);
+        topCompactRow.addView(topCompactTitleView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        topBarContainer.addView(topExpandedRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+        topBarContainer.addView(topCompactRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(30)));
+
+        if (tabContainer.getParent() instanceof FrameLayout) {
+            FrameLayout root = (FrameLayout) tabContainer.getParent();
+            FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(52), Gravity.TOP);
+            root.addView(topBarContainer, barLp);
+        }
+    }
+
+    private void enterUrlEditMode() {
+        isEditingUrl = true;
+        TabItem active = getActiveTab();
+        topUrlInput.setText(active != null && !active.isHome ? active.url : "");
+        topTitleView.setVisibility(View.GONE);
+        topBookmarkBtn.setVisibility(View.GONE);
+        topRefreshBtn.setVisibility(View.GONE);
+        topUrlInput.setVisibility(View.VISIBLE);
+        topUrlInput.requestFocus();
+        topUrlInput.selectAll();
+        InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(topUrlInput, InputMethodManager.SHOW_IMPLICIT);
+    }
+
+    private void exitUrlEditMode() {
+        isEditingUrl = false;
+        topUrlInput.clearFocus();
+        topUrlInput.setVisibility(View.GONE);
+        topTitleView.setVisibility(View.VISIBLE);
+        topBookmarkBtn.setVisibility(View.VISIBLE);
+        topRefreshBtn.setVisibility(View.VISIBLE);
+        InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(topUrlInput.getWindowToken(), 0);
+    }
+
+    private void setTopBarCompact(boolean compact) {
+        if (isTopCompact == compact) return;
+        isTopCompact = compact;
+        if (compact) {
+            if (isEditingUrl) exitUrlEditMode();
+            topExpandedRow.setVisibility(View.GONE);
+            topCompactRow.setVisibility(View.VISIBLE);
+        } else {
+            topCompactRow.setVisibility(View.GONE);
+            topExpandedRow.setVisibility(View.VISIBLE);
+        }
+        updateContainerMargins();
+    }
+
+    private void updateTopBarTitle(TabItem tab) {
+        if (tab == null || topTitleView == null) return;
+        String display = !TextUtils.isEmpty(tab.title) ? tab.title : tab.url;
+        if (TextUtils.isEmpty(display)) display = "加载中...";
+        topTitleView.setText(display);
+        topCompactTitleView.setText(display);
+    }
+
+    private void submitTopUrl() {
+        String raw = topUrlInput.getText().toString().trim();
+        exitUrlEditMode();
+        if (raw.isEmpty()) return;
+
+        String target;
+        if (raw.startsWith("http://") || raw.startsWith("https://")) {
+            target = raw;
+        } else if (raw.matches("^[\\w-]+(\\.[\\w-]+)+(:\\d+)?(/.*)?$") || raw.matches("^(\\d{1,3}\\.){3}\\d{1,3}.*")) {
+            target = "http://" + raw;
+        } else {
+            try {
+                target = SEARCH_ENGINE + URLEncoder.encode(raw, "UTF-8");
+            } catch (Exception e) {
+                target = SEARCH_ENGINE + raw;
+            }
+        }
+        loadUrl(target);
+    }
+
+    private int dp(int value) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, activity.getResources().getDisplayMetrics());
     }
 
     @JavascriptInterface
     public String createTab(String url, boolean switchToIt) {
         final String id = "tab_" + (tabCounter++);
         activity.runOnUiThread(() -> {
+            TabItem active = getActiveTab();
+            if (active != null && !active.isHome) captureTabThumbnail(active);
+
             TabItem tab = new TabItem();
             tab.id = id;
             tab.webView = buildBrowserWebView(tab);
@@ -114,6 +342,7 @@ public class BrowserManager {
             }
             if (url != null && !url.trim().isEmpty()) {
                 loadUrlInTab(tab, url);
+                setUiExpandedInternal(false);
             } else {
                 setUiExpandedInternal(true);
             }
@@ -125,9 +354,14 @@ public class BrowserManager {
     @JavascriptInterface
     public void switchTab(String id) {
         activity.runOnUiThread(() -> {
+            TabItem old = getActiveTab();
+            if (old != null && !old.isHome) captureTabThumbnail(old);
+
             switchTabInternal(id);
             TabItem active = getActiveTab();
             if (active != null) {
+                setTopBarCompact(false);
+                updateTopBarTitle(active);
                 setUiExpandedInternal(active.isHome);
             }
             notifyTabsChanged();
@@ -155,6 +389,8 @@ public class BrowserManager {
             if (id.equals(activeTabId)) {
                 TabItem next = tabs.get(tabs.size() - 1);
                 switchTabInternal(next.id);
+                setTopBarCompact(false);
+                updateTopBarTitle(next);
                 setUiExpandedInternal(next.isHome);
             }
             notifyTabsChanged();
@@ -170,6 +406,7 @@ public class BrowserManager {
                 createTab(url, true);
                 return;
             }
+            setTopBarCompact(false);
             loadUrlInTab(active, url);
             setUiExpandedInternal(false);
         });
@@ -182,8 +419,18 @@ public class BrowserManager {
             if (active != null) {
                 active.isHome = true;
                 active.title = "主页";
+                active.url = "";
+                active.thumbBase64 = null;
+                if (active.webView != null) {
+                    active.webView.stopLoading();
+                    active.webView.loadUrl("about:blank");
+                    active.webView.clearHistory();
+                }
             }
+            if (isEditingUrl) exitUrlEditMode();
+            setTopBarCompact(false);
             setUiExpandedInternal(true);
+            notifyTabsChanged();
             notifyStateChanged();
         });
     }
@@ -206,6 +453,7 @@ public class BrowserManager {
             TabItem active = getActiveTab();
             if (active != null && active.webView.canGoForward()) {
                 active.isHome = false;
+                setTopBarCompact(false);
                 setUiExpandedInternal(false);
                 active.webView.goForward();
             }
@@ -224,7 +472,16 @@ public class BrowserManager {
 
     @JavascriptInterface
     public void setUiExpanded(boolean expanded) {
-        activity.runOnUiThread(() -> setUiExpandedInternal(expanded));
+        activity.runOnUiThread(() -> {
+            if (expanded) {
+                TabItem active = getActiveTab();
+                if (active != null && !active.isHome) {
+                    captureTabThumbnail(active);
+                    notifyTabsChanged();
+                }
+            }
+            setUiExpandedInternal(expanded);
+        });
     }
 
     @JavascriptInterface
@@ -254,6 +511,11 @@ public class BrowserManager {
                 }
             }
         });
+    }
+
+    @JavascriptInterface
+    public void setExitCleanMode(int mode) {
+        this.exitCleanMode = mode;
     }
 
     @JavascriptInterface
@@ -330,6 +592,7 @@ public class BrowserManager {
                 o.put("title", t.title);
                 o.put("isHome", t.isHome);
                 o.put("active", t.id.equals(activeTabId));
+                if (t.thumbBase64 != null) o.put("thumb", t.thumbBase64);
                 arr.put(o);
             }
             return arr.toString();
@@ -343,8 +606,12 @@ public class BrowserManager {
             if (customViewCallback != null) customViewCallback.onCustomViewHidden();
             return true;
         }
+        if (isEditingUrl) {
+            exitUrlEditMode();
+            return true;
+        }
         TabItem active = getActiveTab();
-        if (active != null && !active.isHome) {
+        if (active != null && !active.isHome && !isUiExpanded) {
             if (active.webView.canGoBack()) {
                 active.webView.goBack();
                 return true;
@@ -357,22 +624,42 @@ public class BrowserManager {
     }
 
     public void cleanupOnExit() {
+        if (activity.isChangingConfigurations()) return;
         try {
             for (TabItem t : tabs) {
                 if (t.webView != null) {
                     t.webView.stopLoading();
-                    t.webView.clearHistory();
-                    t.webView.clearFormData();
-                    t.webView.clearCache(true);
+                    if (exitCleanMode > 0) {
+                        t.webView.clearHistory();
+                        t.webView.clearFormData();
+                        t.webView.clearCache(true);
+                    }
                     tabContainer.removeView(t.webView);
                     t.webView.destroy();
                 }
             }
             tabs.clear();
-            if (uiWebView != null) {
-                uiWebView.clearCache(true);
-            }
+
+            if (exitCleanMode == 0) return;
+
+            if (uiWebView != null) uiWebView.clearCache(true);
             deleteDirQuietly(activity.getCacheDir());
+            deleteDirQuietly(activity.getCodeCacheDir());
+            deleteDirQuietly(activity.getExternalCacheDir());
+
+            if (exitCleanMode == 2) {
+                WebStorage.getInstance().deleteAllData();
+                CookieManager.getInstance().removeAllCookies(null);
+                CookieManager.getInstance().flush();
+                File dataDir = new File(activity.getApplicationInfo().dataDir);
+                deleteDirQuietly(new File(dataDir, "app_webview"));
+                deleteDirQuietly(new File(dataDir, "app_textures"));
+                deleteDirQuietly(new File(dataDir, "databases"));
+                deleteDirQuietly(new File(dataDir, "shared_prefs"));
+
+                ActivityManager am = (ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null) am.clearApplicationUserData();
+            }
         } catch (Exception ignored) {}
     }
 
@@ -385,6 +672,27 @@ public class BrowserManager {
                 else child.delete();
             }
         }
+    }
+
+    private void captureTabThumbnail(TabItem tab) {
+        try {
+            WebView wv = tab.webView;
+            if (wv == null || wv.getWidth() <= 0 || wv.getHeight() <= 0) return;
+            int targetW = 240;
+            float scale = (float) targetW / wv.getWidth();
+            int targetH = Math.min(360, Math.max(160, (int) (wv.getHeight() * scale)));
+
+            Bitmap bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565);
+            Canvas canvas = new Canvas(bmp);
+            canvas.scale(scale, scale);
+            canvas.translate(-wv.getScrollX(), -wv.getScrollY());
+            wv.draw(canvas);
+
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            bmp.compress(Bitmap.CompressFormat.JPEG, 65, baos);
+            bmp.recycle();
+            tab.thumbBase64 = "data:image/jpeg;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception ignored) {}
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -409,10 +717,19 @@ public class BrowserManager {
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(wv, true);
 
+        // 下滑超过 30dp 自动收起顶部细栏，不上滑恢复（点击细栏触发输入）
+        wv.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+            if (!tab.id.equals(activeTabId) || tab.isHome || isUiExpanded) return;
+            if (scrollY - oldScrollY > 6 && scrollY > dp(32)) {
+                setTopBarCompact(true);
+            }
+        });
+
         wv.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 String url = request.getUrl().toString();
+                if ("about:blank".equals(url)) return false;
                 if (url.startsWith("http://") || url.startsWith("https://")) {
                     return false;
                 }
@@ -439,15 +756,21 @@ public class BrowserManager {
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                if ("about:blank".equals(url)) return;
                 tab.url = url;
                 tab.isHome = false;
-                if (tab.id.equals(activeTabId)) notifyStateChanged();
+                if (tab.id.equals(activeTabId)) {
+                    updateTopBarTitle(tab);
+                    notifyStateChanged();
+                }
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                if ("about:blank".equals(url)) return;
                 tab.url = url;
                 if (tab.id.equals(activeTabId)) {
+                    updateTopBarTitle(tab);
                     notifyStateChanged();
                     notifyTabsChanged();
                 }
@@ -458,8 +781,7 @@ public class BrowserManager {
                 activity.runOnUiThread(() -> {
                     LinearLayout layout = new LinearLayout(activity);
                     layout.setOrientation(LinearLayout.VERTICAL);
-                    int pad = (int) TypedValue.applyDimension(
-                            TypedValue.COMPLEX_UNIT_DIP, 18, activity.getResources().getDisplayMetrics());
+                    int pad = dp(18);
                     layout.setPadding(pad, pad / 2, pad, 0);
 
                     final EditText userInput = new EditText(activity);
@@ -505,9 +827,11 @@ public class BrowserManager {
 
             @Override
             public void onReceivedTitle(WebView view, String title) {
+                if ("about:blank".equals(tab.url) || tab.isHome) return;
                 if (title != null && !title.isEmpty()) {
                     tab.title = title;
                     if (tab.id.equals(activeTabId)) {
+                        updateTopBarTitle(tab);
                         notifyStateChanged();
                         notifyTabsChanged();
                     }
@@ -609,29 +933,36 @@ public class BrowserManager {
     }
 
     private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimetype) {
-        try {
-            if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
-                DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                if (mimetype != null) req.setMimeType(mimetype);
-                String cookies = CookieManager.getInstance().getCookie(url);
-                if (cookies != null) req.addRequestHeader("Cookie", cookies);
-                if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
-                String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
-                req.setTitle(fileName);
-                req.setDescription("正在下载文件...");
-                req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-                DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-                if (dm != null) {
-                    dm.enqueue(req);
-                    Toast.makeText(activity, "开始下载: " + fileName, Toast.LENGTH_SHORT).show();
-                    return;
-                }
-            }
+        if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) {
             Toast.makeText(activity, "暂不支持该链接格式下载", Toast.LENGTH_SHORT).show();
-        } catch (Exception e) {
-            Toast.makeText(activity, "下载失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+            return;
         }
+        String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
+        activity.runOnUiThread(() -> new AlertDialog.Builder(activity)
+                .setTitle("确认下载")
+                .setMessage("文件名：" + fileName + "\n\n是否下载到手机 Download 目录？")
+                .setPositiveButton("下载", (d, w) -> {
+                    try {
+                        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
+                        if (mimetype != null) req.setMimeType(mimetype);
+                        String cookies = CookieManager.getInstance().getCookie(url);
+                        if (cookies != null) req.addRequestHeader("Cookie", cookies);
+                        if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
+                        req.setTitle(fileName);
+                        req.setDescription("正在下载文件...");
+                        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                        req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
+                        DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+                        if (dm != null) {
+                            dm.enqueue(req);
+                            Toast.makeText(activity, "开始下载: " + fileName, Toast.LENGTH_SHORT).show();
+                        }
+                    } catch (Exception e) {
+                        Toast.makeText(activity, "下载失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show());
     }
 
     private void copyToClipboard(String text) {
@@ -658,6 +989,10 @@ public class BrowserManager {
     private void loadUrlInTab(TabItem tab, String url) {
         tab.isHome = false;
         tab.url = url;
+        tab.title = url;
+        if (tab.id.equals(activeTabId)) {
+            updateTopBarTitle(tab);
+        }
         tab.webView.loadUrl(url);
     }
 
@@ -669,24 +1004,42 @@ public class BrowserManager {
     }
 
     private void setUiExpandedInternal(boolean expanded) {
-        int barHeightPx = (int) TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, 56, activity.getResources().getDisplayMetrics());
-
+        isUiExpanded = expanded;
         FrameLayout.LayoutParams uiLp = (FrameLayout.LayoutParams) uiWebView.getLayoutParams();
-        FrameLayout.LayoutParams tabLp = (FrameLayout.LayoutParams) tabContainer.getLayoutParams();
-
         if (expanded) {
+            if (topBarContainer != null) topBarContainer.setVisibility(View.GONE);
             uiLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             uiLp.gravity = Gravity.NO_GRAVITY;
-            tabLp.bottomMargin = 0;
+            uiWebView.setLayoutParams(uiLp);
             uiWebView.bringToFront();
         } else {
-            uiLp.height = barHeightPx;
+            if (topBarContainer != null) {
+                topBarContainer.setVisibility(View.VISIBLE);
+                topBarContainer.bringToFront();
+            }
+            uiLp.height = dp(56);
             uiLp.gravity = Gravity.BOTTOM;
-            tabLp.bottomMargin = barHeightPx;
+            uiWebView.setLayoutParams(uiLp);
             uiWebView.bringToFront();
         }
-        uiWebView.setLayoutParams(uiLp);
+        updateContainerMargins();
+    }
+
+    private void updateContainerMargins() {
+        FrameLayout.LayoutParams tabLp = (FrameLayout.LayoutParams) tabContainer.getLayoutParams();
+        if (isUiExpanded) {
+            tabLp.topMargin = 0;
+            tabLp.bottomMargin = 0;
+        } else {
+            int topH = isTopCompact ? dp(30) : dp(52);
+            if (topBarContainer != null) {
+                FrameLayout.LayoutParams barLp = (FrameLayout.LayoutParams) topBarContainer.getLayoutParams();
+                barLp.height = topH;
+                topBarContainer.setLayoutParams(barLp);
+            }
+            tabLp.topMargin = topH;
+            tabLp.bottomMargin = dp(56);
+        }
         tabContainer.setLayoutParams(tabLp);
     }
 
@@ -713,7 +1066,7 @@ public class BrowserManager {
             o.put("progress", active.progress);
             o.put("isHome", active.isHome);
             o.put("canGoBack", !active.isHome && active.webView.canGoBack());
-            o.put("canGoForward", active.webView.canGoForward());
+            o.put("canGoForward", !active.isHome && active.webView.canGoForward());
             o.put("blockedCount", blockedCount);
             dispatchJs("state", o.toString());
         } catch (Exception ignored) {}
@@ -726,5 +1079,112 @@ public class BrowserManager {
     private void dispatchJs(String event, String json) {
         String js = "if(window.onBrowserEvent) window.onBrowserEvent(" + JSONObject.quote(event) + "," + json + ");";
         uiWebView.evaluateJavascript(js, null);
+    }
+
+    /* 内置矢量图标绘制（零外部资源依赖） */
+    private Drawable createShieldDrawable(int sizePx) {
+        return new Drawable() {
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override
+            public void draw(Canvas c) {
+                float s = sizePx / 24f;
+                c.save();
+                c.scale(s, s);
+                Path shield = new Path();
+                shield.moveTo(12, 2);
+                shield.lineTo(20, 5.5f);
+                shield.lineTo(20, 11.5f);
+                shield.cubicTo(20, 16.8f, 16.6f, 20.6f, 12, 22);
+                shield.cubicTo(7.4f, 20.6f, 4, 16.8f, 4, 11.5f);
+                shield.lineTo(4, 5.5f);
+                shield.close();
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Color.parseColor("#18B566"));
+                c.drawPath(shield, p);
+
+                Path bolt = new Path();
+                bolt.moveTo(13, 6.5f);
+                bolt.lineTo(9.2f, 12.6f);
+                bolt.lineTo(12, 12.6f);
+                bolt.lineTo(11, 17.5f);
+                bolt.lineTo(14.8f, 11.4f);
+                bolt.lineTo(12, 11.4f);
+                bolt.close();
+                p.setColor(Color.WHITE);
+                c.drawPath(bolt, p);
+                c.restore();
+            }
+            @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
+            @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+            @Override public int getIntrinsicWidth() { return sizePx; }
+            @Override public int getIntrinsicHeight() { return sizePx; }
+        };
+    }
+
+    private Drawable createBookmarkAddDrawable(int sizePx) {
+        return new Drawable() {
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            {
+                p.setStyle(Paint.Style.STROKE);
+                p.setColor(Color.parseColor("#33363B"));
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+            }
+            @Override
+            public void draw(Canvas c) {
+                float s = sizePx / 24f;
+                c.save();
+                c.scale(s, s);
+                p.setStrokeWidth(1.8f);
+                Path bm = new Path();
+                bm.moveTo(6, 4);
+                bm.lineTo(18, 4);
+                bm.lineTo(18, 20);
+                bm.lineTo(12, 15.8f);
+                bm.lineTo(6, 20);
+                bm.close();
+                c.drawPath(bm, p);
+                c.drawLine(12, 8.2f, 12, 12.8f, p);
+                c.drawLine(9.7f, 10.5f, 14.3f, 10.5f, p);
+                c.restore();
+            }
+            @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
+            @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+            @Override public int getIntrinsicWidth() { return sizePx; }
+            @Override public int getIntrinsicHeight() { return sizePx; }
+        };
+    }
+
+    private Drawable createRefreshDrawable(int sizePx) {
+        return new Drawable() {
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            {
+                p.setStyle(Paint.Style.STROKE);
+                p.setColor(Color.parseColor("#33363B"));
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setStrokeJoin(Paint.Join.ROUND);
+            }
+            @Override
+            public void draw(Canvas c) {
+                float s = sizePx / 24f;
+                c.save();
+                c.scale(s, s);
+                p.setStrokeWidth(1.8f);
+                c.drawArc(4.5f, 4.5f, 19.5f, 19.5f, 35, 290, false, p);
+                Path arrow = new Path();
+                arrow.moveTo(16.2f, 5.2f);
+                arrow.lineTo(19.5f, 5.5f);
+                arrow.lineTo(18.8f, 8.8f);
+                c.drawPath(arrow, p);
+                c.restore();
+            }
+            @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
+            @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+            @Override public int getIntrinsicWidth() { return sizePx; }
+            @Override public int getIntrinsicHeight() { return sizePx; }
+        };
     }
 }
