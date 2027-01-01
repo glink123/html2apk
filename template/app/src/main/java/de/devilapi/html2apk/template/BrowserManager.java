@@ -88,14 +88,23 @@ public class BrowserManager {
     private ImageView topBookmarkBtn;
     private ImageView topRefreshBtn;
 
-    // 可由 JS 动态控制的顶部栏样式与行为参数
-    private int topBarHeightDp = 52;
-    private int topCompactHeightDp = 52;
-    private int pillHeightDp = 36;
-    private int pillRadiusDp = 18;
-    private int shieldSizeDp = 22;
-    private int compactShieldSizeDp = 18;
-    private int actionIconSizeDp = 20;
+    // 全部可由 JS 动态控制的样式与行为参数
+    private int topBarHeightDp = 48;
+    private int topCompactHeightDp = 48;
+    private int bottomBarHeightDp = 56;
+    private int padHDp = 12;
+    private int padVDp = 0;
+    private int pillHeightDp = 32;
+    private int pillRadiusDp = 16;
+    private int pillPadLDp = 14;
+    private int pillPadRDp = 6;
+    private int shieldSizeDp = 20;
+    private int shieldGapDp = 10;
+    private int compactShieldSizeDp = 16;
+    private int compactShieldGapDp = 6;
+    private int actionIconSizeDp = 18;
+    private int actionBtnSizeDp = 30;
+    private int actionBtnPadDp = 6;
     private int shieldColorInt = Color.parseColor("#18B566");
     private int actionIconColorInt = Color.parseColor("#33363B");
     private boolean showShieldEnabled = true;
@@ -104,6 +113,7 @@ public class BrowserManager {
     private boolean compactOnScrollEnabled = true;
     private int compactScrollThresholdDp = 32;
     private String searchEngineUrl = "https://www.baidu.com/s?wd=";
+    private String loadingTitleText = "加载中...";
 
     private boolean isTopCompact = false;
     private boolean isEditingUrl = false;
@@ -166,19 +176,19 @@ public class BrowserManager {
         topExpandedRow = new LinearLayout(activity);
         topExpandedRow.setOrientation(LinearLayout.HORIZONTAL);
         topExpandedRow.setGravity(Gravity.CENTER_VERTICAL);
-        topExpandedRow.setPadding(dp(12), dp(8), dp(12), dp(8));
+        topExpandedRow.setPadding(dp(padHDp), dp(padVDp), dp(padHDp), dp(padVDp));
 
         topShieldIcon = new ImageView(activity);
         topShieldIcon.setImageDrawable(createShieldDrawable(dp(shieldSizeDp)));
         topShieldIcon.setVisibility(View.GONE);
         LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(shieldSizeDp), dp(shieldSizeDp));
-        shieldLp.rightMargin = dp(10);
+        shieldLp.rightMargin = dp(shieldGapDp);
         topExpandedRow.addView(topShieldIcon, shieldLp);
 
         topPillBox = new LinearLayout(activity);
         topPillBox.setOrientation(LinearLayout.HORIZONTAL);
         topPillBox.setGravity(Gravity.CENTER_VERTICAL);
-        topPillBox.setPadding(dp(14), 0, dp(6), 0);
+        topPillBox.setPadding(dp(pillPadLDp), 0, dp(pillPadRDp), 0);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setColor(Color.parseColor("#F2F3F5"));
         pillBg.setCornerRadius(dp(pillRadiusDp));
@@ -190,16 +200,21 @@ public class BrowserManager {
         topTitleView.setSingleLine(true);
         topTitleView.setEllipsize(TextUtils.TruncateAt.END);
         topTitleView.setGravity(Gravity.CENTER_VERTICAL);
+        topTitleView.setPadding(0, 0, 0, 0);
+        topTitleView.setIncludeFontPadding(false);
         topTitleView.setOnClickListener(v -> enterUrlEditMode());
         topPillBox.addView(topTitleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
         topUrlInput = new EditText(activity);
-        topUrlInput.setHint("输入网址或搜索...");
+        topUrlInput.setHint("输入网址或百度搜索...");
         topUrlInput.setHintTextColor(Color.parseColor("#888C94"));
         topUrlInput.setTextColor(Color.parseColor("#222222"));
         topUrlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         topUrlInput.setSingleLine(true);
         topUrlInput.setBackground(null);
+        topUrlInput.setPadding(0, 0, 0, 0);
+        topUrlInput.setGravity(Gravity.CENTER_VERTICAL);
+        topUrlInput.setIncludeFontPadding(false);
         topUrlInput.setImeOptions(EditorInfo.IME_ACTION_GO);
         topUrlInput.setSelectAllOnFocus(true);
         topUrlInput.setVisibility(View.GONE);
@@ -222,22 +237,22 @@ public class BrowserManager {
 
         topGoBtn = new ImageView(activity);
         topGoBtn.setImageDrawable(createEnterDrawable(dp(actionIconSizeDp)));
-        topGoBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        topGoBtn.setPadding(dp(actionBtnPadDp), dp(actionBtnPadDp), dp(actionBtnPadDp), dp(actionBtnPadDp));
         topGoBtn.setVisibility(View.GONE);
         topGoBtn.setOnClickListener(v -> submitTopUrl());
-        topPillBox.addView(topGoBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        topPillBox.addView(topGoBtn, new LinearLayout.LayoutParams(dp(actionBtnSizeDp), dp(actionBtnSizeDp)));
 
         topBookmarkBtn = new ImageView(activity);
         topBookmarkBtn.setImageDrawable(createBookmarkAddDrawable(dp(actionIconSizeDp)));
-        topBookmarkBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        topBookmarkBtn.setPadding(dp(actionBtnPadDp), dp(actionBtnPadDp), dp(actionBtnPadDp), dp(actionBtnPadDp));
         topBookmarkBtn.setOnClickListener(v -> dispatchJs("addBookmark", "{}"));
-        topPillBox.addView(topBookmarkBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        topPillBox.addView(topBookmarkBtn, new LinearLayout.LayoutParams(dp(actionBtnSizeDp), dp(actionBtnSizeDp)));
 
         topRefreshBtn = new ImageView(activity);
         topRefreshBtn.setImageDrawable(createRefreshDrawable(dp(actionIconSizeDp)));
-        topRefreshBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        topRefreshBtn.setPadding(dp(actionBtnPadDp), dp(actionBtnPadDp), dp(actionBtnPadDp), dp(actionBtnPadDp));
         topRefreshBtn.setOnClickListener(v -> reload());
-        topPillBox.addView(topRefreshBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
+        topPillBox.addView(topRefreshBtn, new LinearLayout.LayoutParams(dp(actionBtnSizeDp), dp(actionBtnSizeDp)));
 
         topExpandedRow.addView(topPillBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(pillHeightDp)));
@@ -257,7 +272,7 @@ public class BrowserManager {
         topSmallShield.setImageDrawable(createShieldDrawable(dp(compactShieldSizeDp)));
         topSmallShield.setVisibility(View.GONE);
         LinearLayout.LayoutParams smallShieldLp = new LinearLayout.LayoutParams(dp(compactShieldSizeDp), dp(compactShieldSizeDp));
-        smallShieldLp.rightMargin = dp(6);
+        smallShieldLp.rightMargin = dp(compactShieldGapDp);
         topCompactRow.addView(topSmallShield, smallShieldLp);
 
         topCompactTitleView = new TextView(activity);
@@ -265,6 +280,7 @@ public class BrowserManager {
         topCompactTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         topCompactTitleView.setSingleLine(true);
         topCompactTitleView.setEllipsize(TextUtils.TruncateAt.END);
+        topCompactTitleView.setIncludeFontPadding(false);
         topCompactRow.addView(topCompactTitleView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -282,7 +298,7 @@ public class BrowserManager {
     }
 
     /**
-     * JS 全面控制顶部栏样式、尺寸、颜色、提示文案、图标与滚动行为
+     * JS 全面控制顶部栏与底栏所有尺寸、边距、颜色、文案、图标与行为
      */
     @JavascriptInterface
     public void setTopBarStyle(String jsonStr) {
@@ -292,17 +308,33 @@ public class BrowserManager {
                 JSONObject cfg = new JSONObject(jsonStr);
 
                 if (cfg.has("barHeight")) {
-                    topBarHeightDp = Math.max(36, cfg.optInt("barHeight", topBarHeightDp));
+                    topBarHeightDp = Math.max(32, cfg.optInt("barHeight", topBarHeightDp));
                     if (!cfg.has("compactHeight")) topCompactHeightDp = topBarHeightDp;
                 }
                 if (cfg.has("compactHeight")) {
                     topCompactHeightDp = Math.max(24, cfg.optInt("compactHeight", topCompactHeightDp));
                 }
+                if (cfg.has("bottomBarHeight")) {
+                    bottomBarHeightDp = Math.max(36, cfg.optInt("bottomBarHeight", bottomBarHeightDp));
+                }
+                if (cfg.has("padH") || cfg.has("padV")) {
+                    padHDp = Math.max(0, cfg.optInt("padH", padHDp));
+                    padVDp = Math.max(0, cfg.optInt("padV", padVDp));
+                    topExpandedRow.setPadding(dp(padHDp), dp(padVDp), dp(padHDp), dp(padVDp));
+                }
                 if (cfg.has("pillHeight")) {
-                    pillHeightDp = Math.max(28, cfg.optInt("pillHeight", pillHeightDp));
+                    pillHeightDp = Math.max(24, cfg.optInt("pillHeight", pillHeightDp));
                 }
                 if (cfg.has("pillRadius")) {
                     pillRadiusDp = Math.max(0, cfg.optInt("pillRadius", pillRadiusDp));
+                }
+                if (cfg.has("pillPadL") || cfg.has("pillPadR")) {
+                    pillPadLDp = Math.max(0, cfg.optInt("pillPadL", pillPadLDp));
+                    pillPadRDp = Math.max(0, cfg.optInt("pillPadR", pillPadRDp));
+                    topPillBox.setPadding(dp(pillPadLDp), 0, dp(pillPadRDp), 0);
+                }
+                if (cfg.has("elevation")) {
+                    topBarContainer.setElevation(dp(Math.max(0, cfg.optInt("elevation", 2))));
                 }
 
                 // 行高应用
@@ -359,27 +391,45 @@ public class BrowserManager {
                 if (cfg.has("hintText")) {
                     topUrlInput.setHint(cfg.getString("hintText"));
                 }
+                if (cfg.has("loadingText")) {
+                    loadingTitleText = cfg.getString("loadingText");
+                }
                 if (cfg.has("searchEngine")) {
                     searchEngineUrl = cfg.getString("searchEngine");
                 }
 
-                // 图标尺寸与显隐
-                if (cfg.has("shieldSize")) {
+                // 图标与按钮尺寸
+                if (cfg.has("shieldSize") || cfg.has("shieldGap")) {
                     shieldSizeDp = Math.max(12, cfg.optInt("shieldSize", shieldSizeDp));
-                    ViewGroup.LayoutParams lp = topShieldIcon.getLayoutParams();
+                    shieldGapDp = Math.max(0, cfg.optInt("shieldGap", shieldGapDp));
+                    LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) topShieldIcon.getLayoutParams();
                     lp.width = dp(shieldSizeDp);
                     lp.height = dp(shieldSizeDp);
+                    lp.rightMargin = dp(shieldGapDp);
                     topShieldIcon.setLayoutParams(lp);
                 }
-                if (cfg.has("compactShieldSize")) {
+                if (cfg.has("compactShieldSize") || cfg.has("compactShieldGap")) {
                     compactShieldSizeDp = Math.max(10, cfg.optInt("compactShieldSize", compactShieldSizeDp));
-                    ViewGroup.LayoutParams lp = topSmallShield.getLayoutParams();
+                    compactShieldGapDp = Math.max(0, cfg.optInt("compactShieldGap", compactShieldGapDp));
+                    LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) topSmallShield.getLayoutParams();
                     lp.width = dp(compactShieldSizeDp);
                     lp.height = dp(compactShieldSizeDp);
+                    lp.rightMargin = dp(compactShieldGapDp);
                     topSmallShield.setLayoutParams(lp);
                 }
                 if (cfg.has("actionIconSize")) {
-                    actionIconSizeDp = Math.max(12, cfg.optInt("actionIconSize", actionIconSizeDp));
+                    actionIconSizeDp = Math.max(10, cfg.optInt("actionIconSize", actionIconSizeDp));
+                }
+                if (cfg.has("actionBtnSize") || cfg.has("actionBtnPad")) {
+                    actionBtnSizeDp = Math.max(20, cfg.optInt("actionBtnSize", actionBtnSizeDp));
+                    actionBtnPadDp = Math.max(0, cfg.optInt("actionBtnPad", actionBtnPadDp));
+                    for (ImageView btn : new ImageView[]{topGoBtn, topBookmarkBtn, topRefreshBtn}) {
+                        ViewGroup.LayoutParams lp = btn.getLayoutParams();
+                        lp.width = dp(actionBtnSizeDp);
+                        lp.height = dp(actionBtnSizeDp);
+                        btn.setLayoutParams(lp);
+                        btn.setPadding(dp(actionBtnPadDp), dp(actionBtnPadDp), dp(actionBtnPadDp), dp(actionBtnPadDp));
+                    }
                 }
 
                 topShieldIcon.setImageDrawable(createShieldDrawable(dp(shieldSizeDp)));
@@ -400,7 +450,7 @@ public class BrowserManager {
                 }
 
                 updateTopBarTitle(getActiveTab());
-                updateContainerMargins();
+                setUiExpandedInternal(isUiExpanded);
             } catch (Exception ignored) {}
         });
     }
@@ -449,7 +499,7 @@ public class BrowserManager {
     private void updateTopBarTitle(TabItem tab) {
         if (tab == null || topTitleView == null) return;
         String display = !TextUtils.isEmpty(tab.title) ? tab.title : tab.url;
-        if (TextUtils.isEmpty(display)) display = "加载中...";
+        if (TextUtils.isEmpty(display)) display = loadingTitleText;
         topTitleView.setText(display);
         topCompactTitleView.setText(display);
 
@@ -1189,7 +1239,7 @@ public class BrowserManager {
                 topBarContainer.setVisibility(showTopBar ? View.VISIBLE : View.GONE);
                 if (showTopBar) topBarContainer.bringToFront();
             }
-            uiLp.height = dp(56);
+            uiLp.height = dp(bottomBarHeightDp);
             uiLp.gravity = Gravity.BOTTOM;
             uiWebView.setLayoutParams(uiLp);
             uiWebView.bringToFront();
@@ -1212,7 +1262,7 @@ public class BrowserManager {
                 topBarContainer.setLayoutParams(barLp);
             }
             tabLp.topMargin = topH;
-            tabLp.bottomMargin = dp(56);
+            tabLp.bottomMargin = dp(bottomBarHeightDp);
         }
         tabContainer.setLayoutParams(tabLp);
     }
