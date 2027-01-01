@@ -88,6 +88,23 @@ public class BrowserManager {
     private ImageView topBookmarkBtn;
     private ImageView topRefreshBtn;
 
+    // 可由 JS 动态控制的顶部栏样式与行为参数
+    private int topBarHeightDp = 52;
+    private int topCompactHeightDp = 52;
+    private int pillHeightDp = 36;
+    private int pillRadiusDp = 18;
+    private int shieldSizeDp = 22;
+    private int compactShieldSizeDp = 18;
+    private int actionIconSizeDp = 20;
+    private int shieldColorInt = Color.parseColor("#18B566");
+    private int actionIconColorInt = Color.parseColor("#33363B");
+    private boolean showShieldEnabled = true;
+    private boolean showBookmarkBtnEnabled = true;
+    private boolean showRefreshBtnEnabled = true;
+    private boolean compactOnScrollEnabled = true;
+    private int compactScrollThresholdDp = 32;
+    private String searchEngineUrl = "https://www.baidu.com/s?wd=";
+
     private boolean isTopCompact = false;
     private boolean isEditingUrl = false;
     private boolean isUiExpanded = true;
@@ -106,7 +123,6 @@ public class BrowserManager {
     private View customView = null;
     private WebChromeClient.CustomViewCallback customViewCallback = null;
 
-    private static final String SEARCH_ENGINE = "https://www.baidu.com/s?wd=";
     private static final String MOBILE_UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
     private static final String DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
@@ -153,10 +169,10 @@ public class BrowserManager {
         topExpandedRow.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         topShieldIcon = new ImageView(activity);
-        topShieldIcon.setImageDrawable(createShieldDrawable(dp(30)));
+        topShieldIcon.setImageDrawable(createShieldDrawable(dp(shieldSizeDp)));
         topShieldIcon.setVisibility(View.GONE);
-        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(30), dp(36));
-        shieldLp.rightMargin = dp(8);
+        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(shieldSizeDp), dp(shieldSizeDp));
+        shieldLp.rightMargin = dp(10);
         topExpandedRow.addView(topShieldIcon, shieldLp);
 
         topPillBox = new LinearLayout(activity);
@@ -165,7 +181,7 @@ public class BrowserManager {
         topPillBox.setPadding(dp(14), 0, dp(6), 0);
         GradientDrawable pillBg = new GradientDrawable();
         pillBg.setColor(Color.parseColor("#F2F3F5"));
-        pillBg.setCornerRadius(dp(18));
+        pillBg.setCornerRadius(dp(pillRadiusDp));
         topPillBox.setBackground(pillBg);
 
         topTitleView = new TextView(activity);
@@ -178,7 +194,7 @@ public class BrowserManager {
         topPillBox.addView(topTitleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
         topUrlInput = new EditText(activity);
-        topUrlInput.setHint("输入网址或百度搜索...");
+        topUrlInput.setHint("输入网址或搜索...");
         topUrlInput.setHintTextColor(Color.parseColor("#888C94"));
         topUrlInput.setTextColor(Color.parseColor("#222222"));
         topUrlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
@@ -205,28 +221,28 @@ public class BrowserManager {
         topPillBox.addView(topUrlInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
 
         topGoBtn = new ImageView(activity);
-        topGoBtn.setImageDrawable(createEnterDrawable(dp(20)));
+        topGoBtn.setImageDrawable(createEnterDrawable(dp(actionIconSizeDp)));
         topGoBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
         topGoBtn.setVisibility(View.GONE);
         topGoBtn.setOnClickListener(v -> submitTopUrl());
         topPillBox.addView(topGoBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         topBookmarkBtn = new ImageView(activity);
-        topBookmarkBtn.setImageDrawable(createBookmarkAddDrawable(dp(20)));
+        topBookmarkBtn.setImageDrawable(createBookmarkAddDrawable(dp(actionIconSizeDp)));
         topBookmarkBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
         topBookmarkBtn.setOnClickListener(v -> dispatchJs("addBookmark", "{}"));
         topPillBox.addView(topBookmarkBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         topRefreshBtn = new ImageView(activity);
-        topRefreshBtn.setImageDrawable(createRefreshDrawable(dp(20)));
+        topRefreshBtn.setImageDrawable(createRefreshDrawable(dp(actionIconSizeDp)));
         topRefreshBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
         topRefreshBtn.setOnClickListener(v -> reload());
         topPillBox.addView(topRefreshBtn, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         topExpandedRow.addView(topPillBox, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(pillHeightDp)));
 
-        // 2. 下滑收起态（居中：小绿盾[仅HTTPS安全时显示] + 网页标题，点击直接进入网址输入）
+        // 2. 下滑收起态（居中：小绿盾 + 网页标题，点击直接进入网址输入）
         topCompactRow = new LinearLayout(activity);
         topCompactRow.setOrientation(LinearLayout.HORIZONTAL);
         topCompactRow.setGravity(Gravity.CENTER);
@@ -238,31 +254,155 @@ public class BrowserManager {
         });
 
         topSmallShield = new ImageView(activity);
-        topSmallShield.setImageDrawable(createShieldDrawable(dp(15)));
+        topSmallShield.setImageDrawable(createShieldDrawable(dp(compactShieldSizeDp)));
         topSmallShield.setVisibility(View.GONE);
-        LinearLayout.LayoutParams smallShieldLp = new LinearLayout.LayoutParams(dp(15), dp(15));
-        smallShieldLp.rightMargin = dp(5);
+        LinearLayout.LayoutParams smallShieldLp = new LinearLayout.LayoutParams(dp(compactShieldSizeDp), dp(compactShieldSizeDp));
+        smallShieldLp.rightMargin = dp(6);
         topCompactRow.addView(topSmallShield, smallShieldLp);
 
         topCompactTitleView = new TextView(activity);
         topCompactTitleView.setTextColor(Color.parseColor("#555960"));
-        topCompactTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        topCompactTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         topCompactTitleView.setSingleLine(true);
         topCompactTitleView.setEllipsize(TextUtils.TruncateAt.END);
         topCompactRow.addView(topCompactTitleView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         topBarContainer.addView(topExpandedRow, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(topBarHeightDp)));
         topBarContainer.addView(topCompactRow, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(topCompactHeightDp)));
 
         if (tabContainer.getParent() instanceof FrameLayout) {
             FrameLayout root = (FrameLayout) tabContainer.getParent();
             FrameLayout.LayoutParams barLp = new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(52), Gravity.TOP);
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(topBarHeightDp), Gravity.TOP);
             root.addView(topBarContainer, barLp);
         }
+    }
+
+    /**
+     * JS 全面控制顶部栏样式、尺寸、颜色、提示文案、图标与滚动行为
+     */
+    @JavascriptInterface
+    public void setTopBarStyle(String jsonStr) {
+        if (jsonStr == null || jsonStr.trim().isEmpty()) return;
+        activity.runOnUiThread(() -> {
+            try {
+                JSONObject cfg = new JSONObject(jsonStr);
+
+                if (cfg.has("barHeight")) {
+                    topBarHeightDp = Math.max(36, cfg.optInt("barHeight", topBarHeightDp));
+                    if (!cfg.has("compactHeight")) topCompactHeightDp = topBarHeightDp;
+                }
+                if (cfg.has("compactHeight")) {
+                    topCompactHeightDp = Math.max(24, cfg.optInt("compactHeight", topCompactHeightDp));
+                }
+                if (cfg.has("pillHeight")) {
+                    pillHeightDp = Math.max(28, cfg.optInt("pillHeight", pillHeightDp));
+                }
+                if (cfg.has("pillRadius")) {
+                    pillRadiusDp = Math.max(0, cfg.optInt("pillRadius", pillRadiusDp));
+                }
+
+                // 行高应用
+                ViewGroup.LayoutParams expLp = topExpandedRow.getLayoutParams();
+                expLp.height = dp(topBarHeightDp);
+                topExpandedRow.setLayoutParams(expLp);
+
+                ViewGroup.LayoutParams cmpLp = topCompactRow.getLayoutParams();
+                cmpLp.height = dp(topCompactHeightDp);
+                topCompactRow.setLayoutParams(cmpLp);
+
+                ViewGroup.LayoutParams pillLp = topPillBox.getLayoutParams();
+                pillLp.height = dp(pillHeightDp);
+                topPillBox.setLayoutParams(pillLp);
+
+                // 颜色
+                if (cfg.has("bgColor")) {
+                    topBarContainer.setBackgroundColor(Color.parseColor(cfg.getString("bgColor")));
+                }
+                if (cfg.has("pillColor") || cfg.has("pillRadius")) {
+                    GradientDrawable pillBg = new GradientDrawable();
+                    pillBg.setColor(Color.parseColor(cfg.optString("pillColor", "#F2F3F5")));
+                    pillBg.setCornerRadius(dp(pillRadiusDp));
+                    topPillBox.setBackground(pillBg);
+                }
+                if (cfg.has("titleColor")) {
+                    int c = Color.parseColor(cfg.getString("titleColor"));
+                    topTitleView.setTextColor(c);
+                    topUrlInput.setTextColor(c);
+                }
+                if (cfg.has("compactTitleColor")) {
+                    topCompactTitleView.setTextColor(Color.parseColor(cfg.getString("compactTitleColor")));
+                }
+                if (cfg.has("hintColor")) {
+                    topUrlInput.setHintTextColor(Color.parseColor(cfg.getString("hintColor")));
+                }
+                if (cfg.has("shieldColor")) {
+                    shieldColorInt = Color.parseColor(cfg.getString("shieldColor"));
+                }
+                if (cfg.has("iconColor")) {
+                    actionIconColorInt = Color.parseColor(cfg.getString("iconColor"));
+                }
+
+                // 字号与提示文案
+                if (cfg.has("titleSize")) {
+                    topTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) cfg.getDouble("titleSize"));
+                }
+                if (cfg.has("inputSize")) {
+                    topUrlInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) cfg.getDouble("inputSize"));
+                }
+                if (cfg.has("compactTitleSize")) {
+                    topCompactTitleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) cfg.getDouble("compactTitleSize"));
+                }
+                if (cfg.has("hintText")) {
+                    topUrlInput.setHint(cfg.getString("hintText"));
+                }
+                if (cfg.has("searchEngine")) {
+                    searchEngineUrl = cfg.getString("searchEngine");
+                }
+
+                // 图标尺寸与显隐
+                if (cfg.has("shieldSize")) {
+                    shieldSizeDp = Math.max(12, cfg.optInt("shieldSize", shieldSizeDp));
+                    ViewGroup.LayoutParams lp = topShieldIcon.getLayoutParams();
+                    lp.width = dp(shieldSizeDp);
+                    lp.height = dp(shieldSizeDp);
+                    topShieldIcon.setLayoutParams(lp);
+                }
+                if (cfg.has("compactShieldSize")) {
+                    compactShieldSizeDp = Math.max(10, cfg.optInt("compactShieldSize", compactShieldSizeDp));
+                    ViewGroup.LayoutParams lp = topSmallShield.getLayoutParams();
+                    lp.width = dp(compactShieldSizeDp);
+                    lp.height = dp(compactShieldSizeDp);
+                    topSmallShield.setLayoutParams(lp);
+                }
+                if (cfg.has("actionIconSize")) {
+                    actionIconSizeDp = Math.max(12, cfg.optInt("actionIconSize", actionIconSizeDp));
+                }
+
+                topShieldIcon.setImageDrawable(createShieldDrawable(dp(shieldSizeDp)));
+                topSmallShield.setImageDrawable(createShieldDrawable(dp(compactShieldSizeDp)));
+                topGoBtn.setImageDrawable(createEnterDrawable(dp(actionIconSizeDp)));
+                topBookmarkBtn.setImageDrawable(createBookmarkAddDrawable(dp(actionIconSizeDp)));
+                topRefreshBtn.setImageDrawable(createRefreshDrawable(dp(actionIconSizeDp)));
+
+                if (cfg.has("showShield")) showShieldEnabled = cfg.getBoolean("showShield");
+                if (cfg.has("showBookmarkBtn")) showBookmarkBtnEnabled = cfg.getBoolean("showBookmarkBtn");
+                if (cfg.has("showRefreshBtn")) showRefreshBtnEnabled = cfg.getBoolean("showRefreshBtn");
+                if (cfg.has("compactOnScroll")) compactOnScrollEnabled = cfg.getBoolean("compactOnScroll");
+                if (cfg.has("scrollThreshold")) compactScrollThresholdDp = Math.max(10, cfg.optInt("scrollThreshold", compactScrollThresholdDp));
+
+                if (!isEditingUrl) {
+                    topBookmarkBtn.setVisibility(showBookmarkBtnEnabled ? View.VISIBLE : View.GONE);
+                    topRefreshBtn.setVisibility(showRefreshBtnEnabled ? View.VISIBLE : View.GONE);
+                }
+
+                updateTopBarTitle(getActiveTab());
+                updateContainerMargins();
+            } catch (Exception ignored) {}
+        });
     }
 
     private void enterUrlEditMode() {
@@ -286,8 +426,8 @@ public class BrowserManager {
         topUrlInput.setVisibility(View.GONE);
         topGoBtn.setVisibility(View.GONE);
         topTitleView.setVisibility(View.VISIBLE);
-        topBookmarkBtn.setVisibility(View.VISIBLE);
-        topRefreshBtn.setVisibility(View.VISIBLE);
+        topBookmarkBtn.setVisibility(showBookmarkBtnEnabled ? View.VISIBLE : View.GONE);
+        topRefreshBtn.setVisibility(showRefreshBtnEnabled ? View.VISIBLE : View.GONE);
         InputMethodManager imm = (InputMethodManager) activity.getSystemService(Context.INPUT_METHOD_SERVICE);
         if (imm != null) imm.hideSoftInputFromWindow(topUrlInput.getWindowToken(), 0);
     }
@@ -313,7 +453,8 @@ public class BrowserManager {
         topTitleView.setText(display);
         topCompactTitleView.setText(display);
 
-        boolean isSecure = !tab.isHome && !tab.hasSslError && tab.url != null && tab.url.startsWith("https://");
+        boolean isSecure = showShieldEnabled && !tab.isHome && !tab.hasSslError
+                && tab.url != null && tab.url.startsWith("https://");
         int shieldVis = isSecure ? View.VISIBLE : View.GONE;
         if (topShieldIcon != null) topShieldIcon.setVisibility(shieldVis);
         if (topSmallShield != null) topSmallShield.setVisibility(shieldVis);
@@ -331,9 +472,9 @@ public class BrowserManager {
             target = "http://" + raw;
         } else {
             try {
-                target = SEARCH_ENGINE + URLEncoder.encode(raw, "UTF-8");
+                target = searchEngineUrl + URLEncoder.encode(raw, "UTF-8");
             } catch (Exception e) {
-                target = SEARCH_ENGINE + raw;
+                target = searchEngineUrl + raw;
             }
         }
         loadUrl(target);
@@ -739,10 +880,9 @@ public class BrowserManager {
         cm.setAcceptCookie(true);
         cm.setAcceptThirdPartyCookies(wv, true);
 
-        // 下滑超过 32dp 自动收起顶部细栏，不上滑恢复（点击细栏触发输入）
         wv.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-            if (!tab.id.equals(activeTabId) || tab.isHome || isUiExpanded) return;
-            if (scrollY - oldScrollY > 6 && scrollY > dp(32)) {
+            if (!compactOnScrollEnabled || !tab.id.equals(activeTabId) || tab.isHome || isUiExpanded) return;
+            if (scrollY - oldScrollY > 6 && scrollY > dp(compactScrollThresholdDp)) {
                 setTopBarCompact(true);
             }
         });
@@ -1065,7 +1205,7 @@ public class BrowserManager {
             tabLp.topMargin = 0;
             tabLp.bottomMargin = 0;
         } else {
-            int topH = dp(52);
+            int topH = isTopCompact ? dp(topCompactHeightDp) : dp(topBarHeightDp);
             if (topBarContainer != null) {
                 FrameLayout.LayoutParams barLp = (FrameLayout.LayoutParams) topBarContainer.getLayoutParams();
                 barLp.height = topH;
@@ -1115,8 +1255,9 @@ public class BrowserManager {
         uiWebView.evaluateJavascript(js, null);
     }
 
-    /* 内置矢量图标绘制（零外部资源依赖） */
+    /* 内置矢量图标绘制（颜色与尺寸均受 JS 配置驱动） */
     private Drawable createShieldDrawable(int sizePx) {
+        final int color = shieldColorInt;
         return new Drawable() {
             final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             @Override
@@ -1133,7 +1274,7 @@ public class BrowserManager {
                 shield.lineTo(4, 5.5f);
                 shield.close();
                 p.setStyle(Paint.Style.FILL);
-                p.setColor(Color.parseColor("#18B566"));
+                p.setColor(color);
                 c.drawPath(shield, p);
 
                 Path bolt = new Path();
@@ -1157,11 +1298,12 @@ public class BrowserManager {
     }
 
     private Drawable createEnterDrawable(int sizePx) {
+        final int color = actionIconColorInt;
         return new Drawable() {
             final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             {
                 p.setStyle(Paint.Style.STROKE);
-                p.setColor(Color.parseColor("#33363B"));
+                p.setColor(color);
                 p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeJoin(Paint.Join.ROUND);
             }
@@ -1192,11 +1334,12 @@ public class BrowserManager {
     }
 
     private Drawable createBookmarkAddDrawable(int sizePx) {
+        final int color = actionIconColorInt;
         return new Drawable() {
             final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             {
                 p.setStyle(Paint.Style.STROKE);
-                p.setColor(Color.parseColor("#33363B"));
+                p.setColor(color);
                 p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeJoin(Paint.Join.ROUND);
             }
@@ -1227,11 +1370,12 @@ public class BrowserManager {
     }
 
     private Drawable createRefreshDrawable(int sizePx) {
+        final int color = actionIconColorInt;
         return new Drawable() {
             final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
             {
                 p.setStyle(Paint.Style.STROKE);
-                p.setColor(Color.parseColor("#33363B"));
+                p.setColor(color);
                 p.setStrokeCap(Paint.Cap.ROUND);
                 p.setStrokeJoin(Paint.Join.ROUND);
             }
