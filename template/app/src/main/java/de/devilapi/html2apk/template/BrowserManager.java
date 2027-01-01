@@ -153,9 +153,9 @@ public class BrowserManager {
         topExpandedRow.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         topShieldIcon = new ImageView(activity);
-        topShieldIcon.setImageDrawable(createShieldDrawable(dp(30)));
+        topShieldIcon.setImageDrawable(createShieldDrawable(dp(36)));
         topShieldIcon.setVisibility(View.GONE);
-        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(30), dp(36));
+        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(32), dp(36));
         shieldLp.rightMargin = dp(8);
         topExpandedRow.addView(topShieldIcon, shieldLp);
 
@@ -1033,17 +1033,21 @@ public class BrowserManager {
 
     private void setUiExpandedInternal(boolean expanded) {
         isUiExpanded = expanded;
+        TabItem active = getActiveTab();
+        boolean showTopBar = (active != null && !active.isHome);
         FrameLayout.LayoutParams uiLp = (FrameLayout.LayoutParams) uiWebView.getLayoutParams();
         if (expanded) {
-            if (topBarContainer != null) topBarContainer.setVisibility(View.GONE);
+            if (topBarContainer != null) {
+                topBarContainer.setVisibility(showTopBar ? View.VISIBLE : View.GONE);
+            }
             uiLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             uiLp.gravity = Gravity.NO_GRAVITY;
             uiWebView.setLayoutParams(uiLp);
             uiWebView.bringToFront();
         } else {
             if (topBarContainer != null) {
-                topBarContainer.setVisibility(View.VISIBLE);
-                topBarContainer.bringToFront();
+                topBarContainer.setVisibility(showTopBar ? View.VISIBLE : View.GONE);
+                if (showTopBar) topBarContainer.bringToFront();
             }
             uiLp.height = dp(56);
             uiLp.gravity = Gravity.BOTTOM;
@@ -1054,8 +1058,10 @@ public class BrowserManager {
     }
 
     private void updateContainerMargins() {
+        TabItem active = getActiveTab();
+        boolean showTopBar = (active != null && !active.isHome);
         FrameLayout.LayoutParams tabLp = (FrameLayout.LayoutParams) tabContainer.getLayoutParams();
-        if (isUiExpanded) {
+        if (!showTopBar) {
             tabLp.topMargin = 0;
             tabLp.bottomMargin = 0;
         } else {
@@ -1119,23 +1125,23 @@ public class BrowserManager {
                 c.save();
                 c.scale(s, s);
                 Path shield = new Path();
-                shield.moveTo(12, 2);
-                shield.lineTo(20, 5.5f);
-                shield.lineTo(20, 11.5f);
-                shield.cubicTo(20, 16.8f, 16.6f, 20.6f, 12, 22);
-                shield.cubicTo(7.4f, 20.6f, 4, 16.8f, 4, 11.5f);
-                shield.lineTo(4, 5.5f);
+                shield.moveTo(12, 0.5f);
+                shield.lineTo(21, 4.5f);
+                shield.lineTo(21, 11.5f);
+                shield.cubicTo(21, 17.5f, 17.2f, 21.8f, 12, 23.5f);
+                shield.cubicTo(6.8f, 21.8f, 3, 17.5f, 3, 11.5f);
+                shield.lineTo(3, 4.5f);
                 shield.close();
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(Color.parseColor("#18B566"));
                 c.drawPath(shield, p);
 
                 Path bolt = new Path();
-                bolt.moveTo(13, 6.5f);
-                bolt.lineTo(9.2f, 12.6f);
+                bolt.moveTo(13.2f, 5.8f);
+                bolt.lineTo(8.8f, 12.6f);
                 bolt.lineTo(12, 12.6f);
-                bolt.lineTo(11, 17.5f);
-                bolt.lineTo(14.8f, 11.4f);
+                bolt.lineTo(10.8f, 18.2f);
+                bolt.lineTo(15.2f, 11.4f);
                 bolt.lineTo(12, 11.4f);
                 bolt.close();
                 p.setColor(Color.WHITE);
