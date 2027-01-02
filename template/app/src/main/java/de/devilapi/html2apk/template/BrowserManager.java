@@ -131,6 +131,14 @@ public class BrowserManager {
     private boolean isUiExpanded = true;
     private long lastBackPressTime = 0;
 
+    private TextView nativeToastView;
+    private final Runnable hideToastRunnable = () -> {
+        if (nativeToastView != null) {
+            nativeToastView.animate().alpha(0f).setDuration(180)
+                    .withEndAction(() -> nativeToastView.setVisibility(View.GONE)).start();
+        }
+    };
+
     private final List<TabItem> tabs = new ArrayList<>();
     private String activeTabId = null;
     private int tabCounter = 1;
@@ -170,6 +178,7 @@ public class BrowserManager {
         int progress = 100;
         boolean isHome = true;
         boolean hasSslError = false;
+        final Set<String> sniffedUrls = new java.util.LinkedHashSet<>();
         WebView webView;
     }
 
@@ -197,6 +206,43 @@ public class BrowserManager {
         this.uiWebView.setBackgroundColor(Color.TRANSPARENT);
         loadSavedDownloads();
         initTopBar();
+    }
+
+    @JavascriptInterface
+    public void showToast(String msg) {
+        if (msg == null || msg.isEmpty()) return;
+        activity.runOnUiThread(() -> {
+            if (nativeToastView == null && tabContainer.getParent() instanceof FrameLayout) {
+                FrameLayout root = (FrameLayout) tabContainer.getParent();
+                nativeToastView = new TextView(activity);
+                nativeToastView.setTextColor(Color.WHITE);
+                nativeToastView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                nativeToastView.setGravity(Gravity.CENTER);
+                nativeToastView.setPadding(dp(18), dp(9), dp(18), dp(9));
+                GradientDrawable bg = new GradientDrawable();
+                bg.setColor(Color.parseColor("#E0222222"));
+                bg.setCornerRadius(dp(20));
+                nativeToastView.setBackground(bg);
+                nativeToastView.setElevation(dp(6));
+                nativeToastView.setVisibility(View.GONE);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+                lp.bottomMargin = dp(bottomBarHeightDp + 20);
+                lp.leftMargin = dp(24);
+                lp.rightMargin = dp(24);
+                root.addView(nativeToastView, lp);
+            }
+            if (nativeToastView != null) {
+                nativeToastView.removeCallbacks(hideToastRunnable);
+                nativeToastView.setText(msg);
+                nativeToastView.setAlpha(0f);
+                nativeToastView.setVisibility(View.VISIBLE);
+                nativeToastView.bringToFront();
+                nativeToastView.animate().alpha(1f).setDuration(160).start();
+                nativeToastView.postDelayed(hideToastRunnable, 2000);
+            }
+        });
     }
 
     private synchronized void loadSavedDownloads() {
@@ -970,6 +1016,97 @@ public class BrowserManager {
     }
 
     @JavascriptInterface
+    public void sniffResources() {
+        activity.runOnUiThread(() -> {
+            TabItem active = getActiveTab();
+            if (active == null || active.isHome || active.webView == null) {
+                dispatchJs("sniffedResources", "[]");
+                return;
+            }
+            String js = "(function(){"
+                    + "var res=[]; var seen={};"
+                    + "function add(u,t){"
+                    + "  if(!u || typeof u!=='string') return;"
+                    + "  u=u.trim();"
+                    + "  if(!/^https?:\\/\\//i.test(u)) return;"
+                    + "  if(seen[u]) return; seen[u]=1;"
+                    + "  res.push({url:u,type:t});"
+                    + "}"
+                    + "document.querySelectorAll('img').forEach(function(el){add(el.currentSrc||el.src||el.getAttribute('data-src'),'image');});"
+                    + "document.querySelectorAll('video').forEach(function(el){add(el.currentSrc||el.src,'video'); el.querySelectorAll('source').forEach(function(s){add(s.src,'video');});});"
+                    + "document.querySelectorAll('audio').forEach(function(el){add(el.currentSrc||el.src,'audio'); el.querySelectorAll('source').forEach(function(s){add(s.src,'audio');});});"
+                    + "document.querySelectorAll('a[href]').forEach(function(el){"
+                    + "  var h=el.href||'';"
+                    + "  if(/\\.(mp4|m3u8|webm|mov|mkv)(\\?|$)/i.test(h)) add(h,'video');"
+                    + "  else if(/\\.(mp3|m4a|wav|aac|flac|ogg)(\\?|$)/i.test(h)) add(h,'audio');"
+                    + "  else if(/\\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|apk|txt)(\\?|$)/i.test(h)) add(h,'doc');"
+                    + "  else if(/\\.(jpg|jpeg|png|gif|webp)(\\?|$)/i.test(h)) add(h,'image');"
+                    + "});"
+                    + "return res;"
+                    + "})()";
+            active.webView.evaluateJavascript(js, value -> {
+                try {
+                    JSONArray arr = (value != null && value.startsWith("[")) ? new JSONArray(value) : new JSONArray();
+                    Set<String> seen = new HashSet<>();
+                    for (int i = 0; i < arr.length(); i++) {
+                        seen.add(arr.getJSONObject(i).optString("url", ""));
+                    }
+                    synchronized (active.sniffedUrls) {
+                        for (String u : active.sniffedUrls) {
+                            if (seen.contains(u)) continue;
+                            String type = classifyResourceType(u);
+                            if (type != null) {
+                                JSONObject o = new JSONObject();
+                                o.put("url", u);
+                                o.put("type", type);
+                                arr.put(o);
+                                seen.add(u);
+                            }
+                        }
+                    }
+                    dispatchJs("sniffedResources", arr.toString());
+                } catch (Exception e) {
+                    dispatchJs("sniffedResources", "[]");
+                }
+            });
+        });
+    }
+
+    @JavascriptInterface
+    public void downloadResource(String url, String mimeHint) {
+        activity.runOnUiThread(() -> {
+            TabItem active = getActiveTab();
+            String ua = (active != null && active.webView != null)
+                    ? active.webView.getSettings().getUserAgentString() : MOBILE_UA;
+            enqueueDownload(url, ua, null, mimeHint);
+        });
+    }
+
+    private String classifyResourceType(String url) {
+        if (url == null) return null;
+        String clean = url.split("[?#]")[0].toLowerCase();
+        if (clean.endsWith(".jpg") || clean.endsWith(".jpeg") || clean.endsWith(".png")
+                || clean.endsWith(".webp") || clean.endsWith(".gif") || clean.endsWith(".bmp")) {
+            return "image";
+        }
+        if (clean.endsWith(".mp4") || clean.endsWith(".m3u8") || clean.endsWith(".webm")
+                || clean.endsWith(".mov") || clean.endsWith(".mkv")) {
+            return "video";
+        }
+        if (clean.endsWith(".mp3") || clean.endsWith(".m4a") || clean.endsWith(".wav")
+                || clean.endsWith(".aac") || clean.endsWith(".flac") || clean.endsWith(".ogg")) {
+            return "audio";
+        }
+        if (clean.endsWith(".pdf") || clean.endsWith(".doc") || clean.endsWith(".docx")
+                || clean.endsWith(".xls") || clean.endsWith(".xlsx") || clean.endsWith(".ppt")
+                || clean.endsWith(".pptx") || clean.endsWith(".zip") || clean.endsWith(".rar")
+                || clean.endsWith(".7z") || clean.endsWith(".apk") || clean.endsWith(".txt")) {
+            return "doc";
+        }
+        return null;
+    }
+
+    @JavascriptInterface
     public void setCustomAdHosts(String hostsJson) {
         try {
             JSONArray arr = new JSONArray(hostsJson);
@@ -1177,12 +1314,21 @@ public class BrowserManager {
                         return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
                     }
                 }
+                if (request.getUrl() != null) {
+                    String reqUrl = request.getUrl().toString();
+                    if (classifyResourceType(reqUrl) != null) {
+                        synchronized (tab.sniffedUrls) {
+                            if (tab.sniffedUrls.size() < 200) tab.sniffedUrls.add(reqUrl);
+                        }
+                    }
+                }
                 return super.shouldInterceptRequest(view, request);
             }
 
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if ("about:blank".equals(url)) return;
+                synchronized (tab.sniffedUrls) { tab.sniffedUrls.clear(); }
                 tab.hasSslError = false;
                 tab.url = url;
                 tab.isHome = false;
@@ -1360,6 +1506,17 @@ public class BrowserManager {
             return false;
         });
 
+        wv.setFindListener((activeMatchOrdinal, numberOfMatches, isDoneCounting) -> {
+            if (tab.id.equals(activeTabId) && isDoneCounting) {
+                try {
+                    JSONObject o = new JSONObject();
+                    o.put("active", numberOfMatches > 0 ? (activeMatchOrdinal + 1) : 0);
+                    o.put("total", numberOfMatches);
+                    dispatchJs("findResult", o.toString());
+                } catch (Exception ignored) {}
+            }
+        });
+
         wv.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) ->
                 enqueueDownload(url, userAgent, contentDisposition, mimetype));
 
@@ -1467,7 +1624,6 @@ public class BrowserManager {
                 if (conn == null) throw new Exception("连接失败");
                 int code = conn.getResponseCode();
                 if (code == 416) {
-                    // Range 无效，从头重下
                     conn.disconnect();
                     existing = 0;
                     task.downloadedSize = 0;
@@ -1642,7 +1798,7 @@ public class BrowserManager {
         FrameLayout.LayoutParams uiLp = (FrameLayout.LayoutParams) uiWebView.getLayoutParams();
         if (expanded) {
             if (topBarContainer != null) {
-                topBarContainer.setVisibility(View.GONE);
+                topBarContainer.setVisibility(showTopBar ? View.VISIBLE : View.GONE);
             }
             uiLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             uiLp.gravity = Gravity.NO_GRAVITY;
