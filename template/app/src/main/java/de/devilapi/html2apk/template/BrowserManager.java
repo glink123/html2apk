@@ -4,12 +4,13 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
-import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
-import android.database.Cursor;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -24,6 +25,7 @@ import android.net.http.SslError;
 import android.os.Build;
 import android.os.Environment;
 import android.os.Message;
+import android.provider.MediaStore;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Base64;
@@ -57,12 +59,20 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.net.URLEncoder;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -125,6 +135,10 @@ public class BrowserManager {
     private String activeTabId = null;
     private int tabCounter = 1;
 
+    private final List<DownloadTask> downloads = new ArrayList<>();
+    private long downloadIdCounter = 1;
+    private static final String PREFS_DL = "pw_downloads_prefs";
+
     private boolean adBlockEnabled = true;
     private boolean desktopMode = false;
     private boolean blockAppJump = true;
@@ -159,13 +173,82 @@ public class BrowserManager {
         WebView webView;
     }
 
+    static class DownloadTask {
+        long id;
+        String url;
+        String userAgent;
+        String title;
+        String mimeType;
+        String tempPath;
+        String contentUri;
+        volatile int status = 1; // 1:等待, 2:下载中, 4:已暂停, 8:已完成, 16:失败
+        volatile long totalSize = 0;
+        volatile long downloadedSize = 0;
+        volatile long time = 0;
+        volatile boolean pauseRequested = false;
+        volatile boolean cancelRequested = false;
+    }
+
     public BrowserManager(Activity activity, WebView uiWebView, FrameLayout tabContainer, FrameLayout fullscreenContainer) {
         this.activity = activity;
         this.uiWebView = uiWebView;
         this.tabContainer = tabContainer;
         this.fullscreenContainer = fullscreenContainer;
         this.uiWebView.setBackgroundColor(Color.TRANSPARENT);
+        loadSavedDownloads();
         initTopBar();
+    }
+
+    private synchronized void loadSavedDownloads() {
+        try {
+            SharedPreferences sp = activity.getSharedPreferences(PREFS_DL, Context.MODE_PRIVATE);
+            String json = sp.getString("list", "[]");
+            JSONArray arr = new JSONArray(json);
+            downloads.clear();
+            long maxId = 0;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.getJSONObject(i);
+                DownloadTask t = new DownloadTask();
+                t.id = o.optLong("id", i + 1);
+                t.url = o.optString("url", "");
+                t.userAgent = o.optString("userAgent", "");
+                t.title = o.optString("title", "未知文件");
+                t.mimeType = o.optString("mimeType", "*/*");
+                t.tempPath = o.optString("tempPath", "");
+                t.contentUri = o.optString("contentUri", "");
+                t.status = o.optInt("status", 16);
+                if (t.status == 1 || t.status == 2) t.status = 4; // 上次未完成则置为暂停
+                t.totalSize = o.optLong("totalSize", 0);
+                t.downloadedSize = o.optLong("downloadedSize", 0);
+                t.time = o.optLong("time", 0);
+                downloads.add(t);
+                if (t.id > maxId) maxId = t.id;
+            }
+            downloadIdCounter = maxId + 1;
+        } catch (Exception ignored) {}
+    }
+
+    private synchronized void saveDownloads() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (DownloadTask t : downloads) {
+                JSONObject o = new JSONObject();
+                o.put("id", t.id);
+                o.put("url", t.url);
+                o.put("userAgent", t.userAgent);
+                o.put("title", t.title);
+                o.put("mimeType", t.mimeType);
+                o.put("tempPath", t.tempPath);
+                o.put("contentUri", t.contentUri);
+                o.put("status", t.status);
+                o.put("totalSize", t.totalSize);
+                o.put("downloadedSize", t.downloadedSize);
+                o.put("time", t.time);
+                arr.put(o);
+            }
+            activity.getSharedPreferences(PREFS_DL, Context.MODE_PRIVATE)
+                    .edit().putString("list", arr.toString()).apply();
+        } catch (Exception ignored) {}
     }
 
     private void initTopBar() {
@@ -463,38 +546,19 @@ public class BrowserManager {
     }
 
     @JavascriptInterface
-    public String getDownloadsJson() {
+    public synchronized String getDownloadsJson() {
         try {
-            DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-            if (dm == null) return "[]";
-            DownloadManager.Query q = new DownloadManager.Query();
-            Cursor c = dm.query(q);
             JSONArray arr = new JSONArray();
-            if (c != null) {
-                int idxId = c.getColumnIndex(DownloadManager.COLUMN_ID);
-                int idxTitle = c.getColumnIndex(DownloadManager.COLUMN_TITLE);
-                int idxStatus = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
-                int idxTotal = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
-                int idxLoaded = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR);
-                int idxMime = c.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE);
-                int idxTime = c.getColumnIndex(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP);
-
-                List<JSONObject> list = new ArrayList<>();
-                while (c.moveToNext()) {
-                    JSONObject o = new JSONObject();
-                    o.put("id", idxId >= 0 ? c.getLong(idxId) : 0);
-                    o.put("title", idxTitle >= 0 ? c.getString(idxTitle) : "未知文件");
-                    o.put("status", idxStatus >= 0 ? c.getInt(idxStatus) : 0);
-                    o.put("totalSize", idxTotal >= 0 ? c.getLong(idxTotal) : 0);
-                    o.put("downloadedSize", idxLoaded >= 0 ? c.getLong(idxLoaded) : 0);
-                    o.put("mimeType", idxMime >= 0 ? c.getString(idxMime) : "");
-                    o.put("time", idxTime >= 0 ? c.getLong(idxTime) : 0);
-                    list.add(o);
-                }
-                c.close();
-                for (int i = list.size() - 1; i >= 0; i--) {
-                    arr.put(list.get(i));
-                }
+            for (DownloadTask t : downloads) {
+                JSONObject o = new JSONObject();
+                o.put("id", t.id);
+                o.put("title", t.title);
+                o.put("status", t.status);
+                o.put("totalSize", t.totalSize);
+                o.put("downloadedSize", t.downloadedSize);
+                o.put("mimeType", t.mimeType);
+                o.put("time", t.time);
+                arr.put(o);
             }
             return arr.toString();
         } catch (Exception e) {
@@ -503,36 +567,73 @@ public class BrowserManager {
     }
 
     @JavascriptInterface
-    public boolean deleteDownload(long id) {
-        try {
-            DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-            if (dm == null) return false;
-            return dm.remove(id) > 0;
-        } catch (Exception e) {
-            return false;
+    public synchronized void pauseDownload(long id) {
+        DownloadTask t = findDownload(id);
+        if (t != null && (t.status == 1 || t.status == 2)) {
+            t.pauseRequested = true;
+            t.status = 4;
+            saveDownloads();
         }
+    }
+
+    @JavascriptInterface
+    public synchronized void resumeDownload(long id) {
+        DownloadTask t = findDownload(id);
+        if (t != null && (t.status == 4 || t.status == 16)) {
+            t.pauseRequested = false;
+            t.cancelRequested = false;
+            t.status = 1;
+            saveDownloads();
+            startDownloadTask(t);
+        }
+    }
+
+    @JavascriptInterface
+    public synchronized boolean deleteDownload(long id) {
+        DownloadTask t = findDownload(id);
+        if (t == null) return false;
+        t.cancelRequested = true;
+        t.pauseRequested = true;
+        downloads.remove(t);
+        saveDownloads();
+        try {
+            if (!TextUtils.isEmpty(t.tempPath)) {
+                File f = new File(t.tempPath);
+                if (f.exists()) f.delete();
+            }
+            if (!TextUtils.isEmpty(t.contentUri) && t.contentUri.startsWith("content://")) {
+                activity.getContentResolver().delete(Uri.parse(t.contentUri), null, null);
+            }
+        } catch (Exception ignored) {}
+        return true;
     }
 
     @JavascriptInterface
     public void openDownload(long id) {
         activity.runOnUiThread(() -> {
+            DownloadTask t = findDownload(id);
+            if (t == null || t.status != 8 || TextUtils.isEmpty(t.contentUri)) {
+                Toast.makeText(activity, "文件不存在或尚未下载完成", Toast.LENGTH_SHORT).show();
+                return;
+            }
             try {
-                DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-                if (dm == null) return;
-                Uri uri = dm.getUriForDownloadedFile(id);
-                if (uri == null) {
-                    Toast.makeText(activity, "文件不存在或尚未下载完成", Toast.LENGTH_SHORT).show();
-                    return;
-                }
-                String mime = dm.getMimeTypeForDownloadedFile(id);
+                Uri uri = Uri.parse(t.contentUri);
+                String mime = !TextUtils.isEmpty(t.mimeType) ? t.mimeType : "*/*";
                 Intent intent = new Intent(Intent.ACTION_VIEW);
-                intent.setDataAndType(uri, mime != null ? mime : "*/*");
+                intent.setDataAndType(uri, mime);
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
                 activity.startActivity(intent);
             } catch (Exception e) {
                 Toast.makeText(activity, "暂无可打开此文件的应用", Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    private synchronized DownloadTask findDownload(long id) {
+        for (DownloadTask t : downloads) {
+            if (t.id == id) return t;
+        }
+        return null;
     }
 
     private void enterUrlEditMode() {
@@ -1250,37 +1351,234 @@ public class BrowserManager {
         return wv;
     }
 
+    private boolean isGenericMime(String mimetype) {
+        if (mimetype == null) return true;
+        String m = mimetype.trim().toLowerCase();
+        return m.isEmpty()
+                || "application/octet-stream".equals(m)
+                || "binary/octet-stream".equals(m)
+                || "application/force-download".equals(m)
+                || "application/download".equals(m)
+                || "application/unknown".equals(m)
+                || "*/*".equals(m);
+    }
+
     private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimetype) {
         if (url == null || (!url.startsWith("http://") && !url.startsWith("https://"))) {
             Toast.makeText(activity, "暂不支持该链接格式下载", Toast.LENGTH_SHORT).show();
             return;
         }
-        String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
+        String effectiveMime = isGenericMime(mimetype) ? null : mimetype;
+        String fileName = URLUtil.guessFileName(url, contentDisposition, effectiveMime);
+        if (fileName != null && fileName.toLowerCase().endsWith(".apk.bin")) {
+            fileName = fileName.substring(0, fileName.length() - 4);
+        }
+        final String finalFileName = TextUtils.isEmpty(fileName) ? ("download_" + System.currentTimeMillis()) : fileName;
+        final String finalMime = finalFileName.toLowerCase().endsWith(".apk")
+                ? "application/vnd.android.package-archive"
+                : (effectiveMime != null ? effectiveMime : "*/*");
+
         activity.runOnUiThread(() -> new AlertDialog.Builder(activity)
                 .setTitle("确认下载")
-                .setMessage("文件名：" + fileName + "\n\n是否下载到手机 Download 目录？")
+                .setMessage("文件名：" + finalFileName + "\n\n是否下载到手机 Download 目录？")
                 .setPositiveButton("下载", (d, w) -> {
-                    try {
-                        DownloadManager.Request req = new DownloadManager.Request(Uri.parse(url));
-                        if (mimetype != null) req.setMimeType(mimetype);
-                        String cookies = CookieManager.getInstance().getCookie(url);
-                        if (cookies != null) req.addRequestHeader("Cookie", cookies);
-                        if (userAgent != null) req.addRequestHeader("User-Agent", userAgent);
-                        req.setTitle(fileName);
-                        req.setDescription("正在下载文件...");
-                        req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                        req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-                        DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-                        if (dm != null) {
-                            dm.enqueue(req);
-                            Toast.makeText(activity, "开始下载: " + fileName, Toast.LENGTH_SHORT).show();
-                        }
-                    } catch (Exception e) {
-                        Toast.makeText(activity, "下载失败: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                    DownloadTask task = new DownloadTask();
+                    synchronized (BrowserManager.this) {
+                        task.id = downloadIdCounter++;
+                        task.url = url;
+                        task.userAgent = userAgent;
+                        task.title = finalFileName;
+                        task.mimeType = finalMime;
+                        task.status = 1;
+                        task.time = System.currentTimeMillis();
+                        File dir = activity.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                        if (dir == null) dir = activity.getCacheDir();
+                        if (!dir.exists()) dir.mkdirs();
+                        task.tempPath = new File(dir, "dl_" + task.id + "_" + finalFileName).getAbsolutePath();
+                        downloads.add(0, task);
+                        saveDownloads();
                     }
+                    Toast.makeText(activity, "开始下载: " + finalFileName, Toast.LENGTH_SHORT).show();
+                    startDownloadTask(task);
                 })
                 .setNegativeButton("取消", null)
                 .show());
+    }
+
+    private void startDownloadTask(DownloadTask task) {
+        new Thread(() -> {
+            HttpURLConnection conn = null;
+            InputStream in = null;
+            FileOutputStream out = null;
+            try {
+                task.status = 2;
+                File tempFile = new File(task.tempPath);
+                long existing = tempFile.exists() ? tempFile.length() : 0;
+                task.downloadedSize = existing;
+
+                String currentUrl = task.url;
+                int redirects = 0;
+                while (redirects < 6) {
+                    if (task.cancelRequested || task.pauseRequested) return;
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(20000);
+                    conn.setInstanceFollowRedirects(false);
+                    if (!TextUtils.isEmpty(task.userAgent)) {
+                        conn.setRequestProperty("User-Agent", task.userAgent);
+                    }
+                    String cookies = CookieManager.getInstance().getCookie(currentUrl);
+                    if (!TextUtils.isEmpty(cookies)) {
+                        conn.setRequestProperty("Cookie", cookies);
+                    }
+                    if (existing > 0) {
+                        conn.setRequestProperty("Range", "bytes=" + existing + "-");
+                    }
+                    int code = conn.getResponseCode();
+                    if (code == HttpURLConnection.HTTP_MOVED_TEMP
+                            || code == HttpURLConnection.HTTP_MOVED_PERM
+                            || code == HttpURLConnection.HTTP_SEE_OTHER
+                            || code == 307 || code == 308) {
+                        String loc = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        if (TextUtils.isEmpty(loc)) break;
+                        currentUrl = new URL(new URL(currentUrl), loc).toString();
+                        redirects++;
+                        continue;
+                    }
+                    break;
+                }
+
+                if (conn == null) throw new Exception("连接失败");
+                int code = conn.getResponseCode();
+                if (code == 416) {
+                    // Range 无效，从头重下
+                    conn.disconnect();
+                    existing = 0;
+                    task.downloadedSize = 0;
+                    if (tempFile.exists()) tempFile.delete();
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(20000);
+                    if (!TextUtils.isEmpty(task.userAgent)) conn.setRequestProperty("User-Agent", task.userAgent);
+                    String cookies = CookieManager.getInstance().getCookie(currentUrl);
+                    if (!TextUtils.isEmpty(cookies)) conn.setRequestProperty("Cookie", cookies);
+                    code = conn.getResponseCode();
+                }
+
+                if (code < 200 || code >= 300) {
+                    throw new Exception("HTTP " + code);
+                }
+
+                boolean append = (code == 206 && existing > 0);
+                long contentLen = conn.getContentLengthLong();
+                if (contentLen > 0) {
+                    task.totalSize = append ? (existing + contentLen) : contentLen;
+                }
+                if (!append) {
+                    task.downloadedSize = 0;
+                }
+
+                in = conn.getInputStream();
+                out = new FileOutputStream(tempFile, append);
+                byte[] buf = new byte[8192];
+                int n;
+                long lastSave = System.currentTimeMillis();
+                while ((n = in.read(buf)) != -1) {
+                    if (task.cancelRequested) {
+                        out.close();
+                        tempFile.delete();
+                        return;
+                    }
+                    if (task.pauseRequested) {
+                        task.status = 4;
+                        saveDownloads();
+                        return;
+                    }
+                    out.write(buf, 0, n);
+                    task.downloadedSize += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastSave > 1500) {
+                        saveDownloads();
+                        lastSave = now;
+                    }
+                }
+                out.flush();
+                out.close();
+                out = null;
+
+                String savedUri = saveTempToDownloads(tempFile, task.title, task.mimeType);
+                tempFile.delete();
+                task.contentUri = savedUri;
+                if (task.totalSize <= 0) task.totalSize = task.downloadedSize;
+                task.status = 8;
+                task.time = System.currentTimeMillis();
+                saveDownloads();
+
+                activity.runOnUiThread(() ->
+                        Toast.makeText(activity, "下载完成: " + task.title, Toast.LENGTH_SHORT).show());
+            } catch (Exception e) {
+                if (!task.pauseRequested && !task.cancelRequested) {
+                    task.status = 16;
+                    saveDownloads();
+                }
+            } finally {
+                try { if (in != null) in.close(); } catch (Exception ignored) {}
+                try { if (out != null) out.close(); } catch (Exception ignored) {}
+                if (conn != null) conn.disconnect();
+            }
+        }).start();
+    }
+
+    private String saveTempToDownloads(File tempFile, String fileName, String mimeType) throws Exception {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentResolver resolver = activity.getContentResolver();
+            ContentValues cv = new ContentValues();
+            cv.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
+            if (!TextUtils.isEmpty(mimeType) && !"*/*".equals(mimeType)) {
+                cv.put(MediaStore.Downloads.MIME_TYPE, mimeType);
+            }
+            cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            cv.put(MediaStore.Downloads.IS_PENDING, 1);
+
+            Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+            if (uri == null) throw new Exception("无法创建下载文件");
+            try (InputStream fis = new FileInputStream(tempFile);
+                 OutputStream os = resolver.openOutputStream(uri)) {
+                if (os == null) throw new Exception("无法写入下载文件");
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = fis.read(buf)) != -1) {
+                    os.write(buf, 0, n);
+                }
+            }
+            cv.clear();
+            cv.put(MediaStore.Downloads.IS_PENDING, 0);
+            resolver.update(uri, cv, null, null);
+            return uri.toString();
+        } else {
+            File dlDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (!dlDir.exists()) dlDir.mkdirs();
+            File dest = new File(dlDir, fileName);
+            int idx = 1;
+            while (dest.exists()) {
+                int dot = fileName.lastIndexOf('.');
+                String name = dot > 0
+                        ? fileName.substring(0, dot) + "(" + idx + ")" + fileName.substring(dot)
+                        : fileName + "(" + idx + ")";
+                dest = new File(dlDir, name);
+                idx++;
+            }
+            try (InputStream fis = new FileInputStream(tempFile);
+                 OutputStream os = new FileOutputStream(dest)) {
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = fis.read(buf)) != -1) {
+                    os.write(buf, 0, n);
+                }
+            }
+            return FileProvider.getUriForFile(activity, activity.getPackageName() + ".fileprovider", dest).toString();
+        }
     }
 
     private void copyToClipboard(String text) {
@@ -1329,7 +1627,7 @@ public class BrowserManager {
         FrameLayout.LayoutParams uiLp = (FrameLayout.LayoutParams) uiWebView.getLayoutParams();
         if (expanded) {
             if (topBarContainer != null) {
-                topBarContainer.setVisibility(showTopBar ? View.VISIBLE : View.GONE);
+                topBarContainer.setVisibility(View.GONE);
             }
             uiLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             uiLp.gravity = Gravity.NO_GRAVITY;
