@@ -955,6 +955,21 @@ public class BrowserManager {
     }
 
     @JavascriptInterface
+    public void getPageSource() {
+        activity.runOnUiThread(() -> {
+            TabItem active = getActiveTab();
+            if (active == null || active.isHome || active.webView == null) {
+                dispatchJs("pageSource", "\"\"");
+                return;
+            }
+            active.webView.evaluateJavascript(
+                    "(function(){ return document.documentElement ? document.documentElement.outerHTML : ''; })()",
+                    value -> dispatchJs("pageSource", (value == null || "null".equals(value)) ? "\"\"" : value)
+            );
+        });
+    }
+
+    @JavascriptInterface
     public void setCustomAdHosts(String hostsJson) {
         try {
             JSONArray arr = new JSONArray(hostsJson);
