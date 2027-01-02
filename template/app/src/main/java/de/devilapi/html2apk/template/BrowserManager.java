@@ -9,6 +9,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -89,7 +90,6 @@ public class BrowserManager {
     private ImageView topBookmarkBtn;
     private ImageView topRefreshBtn;
 
-    // 全部可由 JS 动态控制的样式与行为参数
     private int topBarHeightDp = 48;
     private int topCompactHeightDp = 48;
     private int bottomBarHeightDp = 56;
@@ -119,6 +119,7 @@ public class BrowserManager {
     private boolean isTopCompact = false;
     private boolean isEditingUrl = false;
     private boolean isUiExpanded = true;
+    private long lastBackPressTime = 0;
 
     private final List<TabItem> tabs = new ArrayList<>();
     private String activeTabId = null;
@@ -128,7 +129,7 @@ public class BrowserManager {
     private boolean desktopMode = false;
     private boolean blockAppJump = true;
     private boolean darkMode = false;
-    private int exitCleanMode = 2; // 0=不清理, 1=仅清缓存, 2=彻底清空(如新装)
+    private int exitCleanMode = 2;
     private int blockedCount = 0;
 
     private View customView = null;
@@ -173,7 +174,6 @@ public class BrowserManager {
         topBarContainer.setElevation(dp(2));
         topBarContainer.setVisibility(View.GONE);
 
-        // 1. 展开态（绿盾 + 灰色圆角胶囊[标题/输入框 + 回车 + 书签 + 刷新]）
         topExpandedRow = new LinearLayout(activity);
         topExpandedRow.setOrientation(LinearLayout.HORIZONTAL);
         topExpandedRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -258,7 +258,6 @@ public class BrowserManager {
         topExpandedRow.addView(topPillBox, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(pillHeightDp)));
 
-        // 2. 下滑收起态（居中：小绿盾 + 网页标题，点击直接进入网址输入）
         topCompactRow = new LinearLayout(activity);
         topCompactRow.setOrientation(LinearLayout.HORIZONTAL);
         topCompactRow.setGravity(Gravity.CENTER);
@@ -298,9 +297,6 @@ public class BrowserManager {
         }
     }
 
-    /**
-     * JS 全面控制顶部栏与底栏所有尺寸、边距、颜色、文案、图标与行为
-     */
     @JavascriptInterface
     public void setTopBarStyle(String jsonStr) {
         if (jsonStr == null || jsonStr.trim().isEmpty()) return;
@@ -449,6 +445,93 @@ public class BrowserManager {
                 updateTopBarTitle(getActiveTab());
                 setUiExpandedInternal(isUiExpanded);
             } catch (Exception ignored) {}
+        });
+    }
+
+    @JavascriptInterface
+    public void tryExitApp(String tipText) {
+        activity.runOnUiThread(() -> {
+            long now = System.currentTimeMillis();
+            if (now - lastBackPressTime < 2000) {
+                activity.finish();
+            } else {
+                lastBackPressTime = now;
+                String msg = (tipText != null && !tipText.isEmpty()) ? tipText : "再按一次退出";
+                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public String getDownloadsJson() {
+        try {
+            DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) return "[]";
+            DownloadManager.Query q = new DownloadManager.Query();
+            Cursor c = dm.query(q);
+            JSONArray arr = new JSONArray();
+            if (c != null) {
+                int idxId = c.getColumnIndex(DownloadManager.COLUMN_ID);
+                int idxTitle = c.getColumnIndex(DownloadManager.COLUMN_TITLE);
+                int idxStatus = c.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                int idxTotal = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
+                int idxLoaded = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR);
+                int idxMime = c.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE);
+                int idxTime = c.getColumnIndex(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP);
+
+                List<JSONObject> list = new ArrayList<>();
+                while (c.moveToNext()) {
+                    JSONObject o = new JSONObject();
+                    o.put("id", idxId >= 0 ? c.getLong(idxId) : 0);
+                    o.put("title", idxTitle >= 0 ? c.getString(idxTitle) : "未知文件");
+                    o.put("status", idxStatus >= 0 ? c.getInt(idxStatus) : 0);
+                    o.put("totalSize", idxTotal >= 0 ? c.getLong(idxTotal) : 0);
+                    o.put("downloadedSize", idxLoaded >= 0 ? c.getLong(idxLoaded) : 0);
+                    o.put("mimeType", idxMime >= 0 ? c.getString(idxMime) : "");
+                    o.put("time", idxTime >= 0 ? c.getLong(idxTime) : 0);
+                    list.add(o);
+                }
+                c.close();
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    arr.put(list.get(i));
+                }
+            }
+            return arr.toString();
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean deleteDownload(long id) {
+        try {
+            DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+            if (dm == null) return false;
+            return dm.remove(id) > 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public void openDownload(long id) {
+        activity.runOnUiThread(() -> {
+            try {
+                DownloadManager dm = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
+                if (dm == null) return;
+                Uri uri = dm.getUriForDownloadedFile(id);
+                if (uri == null) {
+                    Toast.makeText(activity, "文件不存在或尚未下载完成", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String mime = dm.getMimeTypeForDownloadedFile(id);
+                Intent intent = new Intent(Intent.ACTION_VIEW);
+                intent.setDataAndType(uri, mime != null ? mime : "*/*");
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(intent);
+            } catch (Exception e) {
+                Toast.makeText(activity, "暂无可打开此文件的应用", Toast.LENGTH_SHORT).show();
+            }
         });
     }
 
@@ -843,7 +926,12 @@ public class BrowserManager {
                 return true;
             }
         }
-        return false;
+        if (uiWebView != null && uiWebView.canGoBack()) {
+            uiWebView.goBack();
+            return true;
+        }
+        dispatchJs("backPress", "{}");
+        return true;
     }
 
     public void cleanupOnExit() {
@@ -1318,7 +1406,6 @@ public class BrowserManager {
         uiWebView.evaluateJavascript(js, null);
     }
 
-    /* 内置矢量图标绘制（颜色与尺寸均受 JS 配置驱动） */
     private Drawable createShieldDrawable(int sizePx) {
         final int color = shieldColorInt;
         return new Drawable() {
