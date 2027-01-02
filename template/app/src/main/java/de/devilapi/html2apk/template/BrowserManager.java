@@ -2024,23 +2024,23 @@ public class BrowserManager {
         TabItem active = getActiveTab();
         boolean showTopBar = (active != null && !active.isHome);
         FrameLayout.LayoutParams uiLp = (FrameLayout.LayoutParams) uiWebView.getLayoutParams();
-        if (expanded) {
-            if (topBarContainer != null) {
-                topBarContainer.setVisibility(showTopBar ? View.VISIBLE : View.GONE);
-            }
+        if (uiLp.height != ViewGroup.LayoutParams.MATCH_PARENT || uiLp.gravity != Gravity.NO_GRAVITY) {
             uiLp.height = ViewGroup.LayoutParams.MATCH_PARENT;
             uiLp.gravity = Gravity.NO_GRAVITY;
             uiWebView.setLayoutParams(uiLp);
+        }
+        if (topBarContainer != null) {
+            topBarContainer.setVisibility(showTopBar ? View.VISIBLE : View.GONE);
+        }
+        if (expanded) {
+            uiWebView.setElevation(dp(uiElevationDp));
             uiWebView.bringToFront();
         } else {
-            if (topBarContainer != null) {
-                topBarContainer.setVisibility(showTopBar ? View.VISIBLE : View.GONE);
-                if (showTopBar) topBarContainer.bringToFront();
+            uiWebView.setElevation(0f);
+            tabContainer.bringToFront();
+            if (showTopBar && topBarContainer != null) {
+                topBarContainer.bringToFront();
             }
-            uiLp.height = dp(bottomBarHeightDp);
-            uiLp.gravity = Gravity.BOTTOM;
-            uiWebView.setLayoutParams(uiLp);
-            uiWebView.bringToFront();
         }
         updateContainerMargins();
     }
