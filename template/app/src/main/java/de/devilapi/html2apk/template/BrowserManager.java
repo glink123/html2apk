@@ -90,6 +90,7 @@ public class BrowserManager {
     private LinearLayout topExpandedRow;
     private LinearLayout topCompactRow;
     private LinearLayout topPillBox;
+    private ImageView topFaviconView;
     private TextView topTitleView;
     private TextView topCompactTitleView;
     private EditText topUrlInput;
@@ -112,6 +113,8 @@ public class BrowserManager {
     private int shieldGapDp = 10;
     private int compactShieldSizeDp = 16;
     private int compactShieldGapDp = 6;
+    private int faviconSizeDp = 16;
+    private int faviconGapDp = 6;
     private int actionIconSizeDp = 18;
     private int actionBtnSizeDp = 30;
     private int actionBtnPadDp = 6;
@@ -129,6 +132,7 @@ public class BrowserManager {
     private int toastBottomGapDp = 20;
 
     private boolean showShieldEnabled = true;
+    private boolean showFaviconEnabled = true;
     private boolean showBookmarkBtnEnabled = true;
     private boolean showRefreshBtnEnabled = true;
     private boolean compactOnScrollEnabled = true;
@@ -187,6 +191,8 @@ public class BrowserManager {
         String url = "";
         String title = "主页";
         String thumbBase64 = null;
+        String faviconBase64 = null;
+        Bitmap faviconBitmap = null;
         int progress = 100;
         boolean isHome = true;
         boolean hasSslError = false;
@@ -339,6 +345,12 @@ public class BrowserManager {
         pillBg.setColor(Color.parseColor("#F2F3F5"));
         pillBg.setCornerRadius(dp(pillRadiusDp));
         topPillBox.setBackground(pillBg);
+
+        topFaviconView = new ImageView(activity);
+        topFaviconView.setImageDrawable(createDefaultFaviconDrawable(dp(faviconSizeDp)));
+        LinearLayout.LayoutParams favLp = new LinearLayout.LayoutParams(dp(faviconSizeDp), dp(faviconSizeDp));
+        favLp.rightMargin = dp(faviconGapDp);
+        topPillBox.addView(topFaviconView, favLp);
 
         topTitleView = new TextView(activity);
         topTitleView.setTextColor(Color.parseColor("#222222"));
@@ -553,6 +565,16 @@ public class BrowserManager {
                     lp.rightMargin = dp(compactShieldGapDp);
                     topSmallShield.setLayoutParams(lp);
                 }
+                if (cfg.has("showFavicon")) showFaviconEnabled = cfg.getBoolean("showFavicon");
+                if (cfg.has("faviconSize") || cfg.has("faviconGap")) {
+                    faviconSizeDp = Math.max(12, cfg.optInt("faviconSize", faviconSizeDp));
+                    faviconGapDp = Math.max(0, cfg.optInt("faviconGap", faviconGapDp));
+                    LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) topFaviconView.getLayoutParams();
+                    lp.width = dp(faviconSizeDp);
+                    lp.height = dp(faviconSizeDp);
+                    lp.rightMargin = dp(faviconGapDp);
+                    topFaviconView.setLayoutParams(lp);
+                }
                 if (cfg.has("actionIconSize")) {
                     actionIconSizeDp = Math.max(10, cfg.optInt("actionIconSize", actionIconSizeDp));
                 }
@@ -581,6 +603,7 @@ public class BrowserManager {
                 if (cfg.has("scrollThreshold")) compactScrollThresholdDp = Math.max(10, cfg.optInt("scrollThreshold", compactScrollThresholdDp));
 
                 if (!isEditingUrl) {
+                    topFaviconView.setVisibility(showFaviconEnabled ? View.VISIBLE : View.GONE);
                     topBookmarkBtn.setVisibility(showBookmarkBtnEnabled ? View.VISIBLE : View.GONE);
                     topRefreshBtn.setVisibility(showRefreshBtnEnabled ? View.VISIBLE : View.GONE);
                 }
@@ -729,6 +752,7 @@ public class BrowserManager {
         isEditingUrl = true;
         TabItem active = getActiveTab();
         topUrlInput.setText(active != null && !active.isHome ? active.url : "");
+        topFaviconView.setVisibility(View.GONE);
         topTitleView.setVisibility(View.GONE);
         topBookmarkBtn.setVisibility(View.GONE);
         topRefreshBtn.setVisibility(View.GONE);
@@ -745,6 +769,7 @@ public class BrowserManager {
         topUrlInput.clearFocus();
         topUrlInput.setVisibility(View.GONE);
         topGoBtn.setVisibility(View.GONE);
+        topFaviconView.setVisibility(showFaviconEnabled ? View.VISIBLE : View.GONE);
         topTitleView.setVisibility(View.VISIBLE);
         topBookmarkBtn.setVisibility(showBookmarkBtnEnabled ? View.VISIBLE : View.GONE);
         topRefreshBtn.setVisibility(showRefreshBtnEnabled ? View.VISIBLE : View.GONE);
@@ -778,6 +803,15 @@ public class BrowserManager {
         int shieldVis = isSecure ? View.VISIBLE : View.GONE;
         if (topShieldIcon != null) topShieldIcon.setVisibility(shieldVis);
         if (topSmallShield != null) topSmallShield.setVisibility(shieldVis);
+
+        if (topFaviconView != null) {
+            if (!isEditingUrl) topFaviconView.setVisibility(showFaviconEnabled ? View.VISIBLE : View.GONE);
+            if (tab.faviconBitmap != null) {
+                topFaviconView.setImageBitmap(tab.faviconBitmap);
+            } else {
+                topFaviconView.setImageDrawable(createDefaultFaviconDrawable(dp(faviconSizeDp)));
+            }
+        }
     }
 
     private void submitTopUrl() {
@@ -919,6 +953,8 @@ public class BrowserManager {
                 active.title = homeTitleText;
                 active.url = "";
                 active.thumbBase64 = null;
+                active.faviconBitmap = null;
+                active.faviconBase64 = null;
                 if (active.webView != null) {
                     active.webView.stopLoading();
                     active.webView.loadUrl("about:blank");
@@ -1401,7 +1437,11 @@ public class BrowserManager {
                 if ("about:blank".equals(url)) return;
                 synchronized (tab.sniffedUrls) { tab.sniffedUrls.clear(); }
                 tab.hasSslError = false;
-                if (!url.equals(tab.url)) tab.title = url;
+                if (!url.equals(tab.url)) {
+                    tab.title = url;
+                    tab.faviconBitmap = null;
+                    tab.faviconBase64 = null;
+                }
                 tab.url = url;
                 tab.isHome = false;
                 if (tab.id.equals(activeTabId)) {
@@ -1488,6 +1528,22 @@ public class BrowserManager {
                         notifyTabsChanged();
                     }
                 }
+            }
+
+            @Override
+            public void onReceivedIcon(WebView view, Bitmap icon) {
+                if (icon == null || tab.isHome) return;
+                try {
+                    Bitmap scaled = Bitmap.createScaledBitmap(icon, 48, 48, true);
+                    ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                    scaled.compress(Bitmap.CompressFormat.PNG, 90, baos);
+                    tab.faviconBitmap = scaled;
+                    tab.faviconBase64 = "data:image/png;base64," + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                    if (tab.id.equals(activeTabId)) {
+                        updateTopBarTitle(tab);
+                        notifyStateChanged();
+                    }
+                } catch (Exception ignored) {}
             }
 
             @Override
@@ -1823,6 +1879,8 @@ public class BrowserManager {
     private void loadUrlInTab(TabItem tab, String url) {
         tab.isHome = false;
         tab.hasSslError = false;
+        tab.faviconBitmap = null;
+        tab.faviconBase64 = null;
         tab.url = url;
         tab.title = url;
         if (tab.id.equals(activeTabId)) {
@@ -1909,6 +1967,7 @@ public class BrowserManager {
             o.put("canGoBack", canReallyGoBack(active));
             o.put("canGoForward", !active.isHome && active.webView.canGoForward());
             o.put("blockedCount", blockedCount);
+            o.put("favicon", active.faviconBase64 != null ? active.faviconBase64 : "");
             dispatchJs("state", o.toString());
         } catch (Exception ignored) {}
     }
@@ -1920,6 +1979,35 @@ public class BrowserManager {
     private void dispatchJs(String event, String json) {
         String js = "if(window.onBrowserEvent) window.onBrowserEvent(" + JSONObject.quote(event) + "," + json + ");";
         uiWebView.evaluateJavascript(js, null);
+    }
+
+    private Drawable createDefaultFaviconDrawable(int sizePx) {
+        return new Drawable() {
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            {
+                p.setStyle(Paint.Style.STROKE);
+                p.setColor(Color.parseColor("#9AA0A6"));
+                p.setStrokeCap(Paint.Cap.ROUND);
+            }
+            @Override
+            public void draw(Canvas c) {
+                float s = sizePx / 24f;
+                c.save();
+                c.scale(s, s);
+                p.setStrokeWidth(1.6f);
+                c.drawCircle(12, 12, 6.8f, p);
+                c.save();
+                c.rotate(-32, 12, 12);
+                c.drawArc(2.5f, 9.2f, 21.5f, 14.8f, -35, 250, false, p);
+                c.restore();
+                c.restore();
+            }
+            @Override public void setAlpha(int alpha) { p.setAlpha(alpha); }
+            @Override public void setColorFilter(ColorFilter cf) { p.setColorFilter(cf); }
+            @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+            @Override public int getIntrinsicWidth() { return sizePx; }
+            @Override public int getIntrinsicHeight() { return sizePx; }
+        };
     }
 
     private Drawable createShieldDrawable(int sizePx) {
