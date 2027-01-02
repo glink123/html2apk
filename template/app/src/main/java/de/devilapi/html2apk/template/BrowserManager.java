@@ -1211,7 +1211,7 @@ public class BrowserManager {
                     layout.addView(passInput);
 
                     new AlertDialog.Builder(activity)
-                            .setTitle("需要身份验证")
+                            .setTitle("登录")
                             .setMessage(host + (realm != null && !realm.isEmpty() ? "\n(" + realm + ")" : ""))
                             .setView(layout)
                             .setCancelable(false)
@@ -1226,7 +1226,7 @@ public class BrowserManager {
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
                 activity.runOnUiThread(() -> new AlertDialog.Builder(activity)
                         .setTitle("安全证书提醒")
-                        .setMessage("该网站的安全证书不受系统信任（常见于内网 NAS / 路由器自签名证书），是否继续访问？")
+                        .setMessage("该网站的安全证书不受系统信任，是否继续访问？")
                         .setPositiveButton("继续访问", (d, w) -> {
                             tab.hasSslError = true;
                             updateTopBarTitle(tab);
@@ -1380,7 +1380,7 @@ public class BrowserManager {
 
         activity.runOnUiThread(() -> new AlertDialog.Builder(activity)
                 .setTitle("确认下载")
-                .setMessage("文件名：" + finalFileName + "\n\n是否下载到手机 Download 目录？")
+                .setMessage("文件名：" + finalFileName + "\n\n是否下载到手机？")
                 .setPositiveButton("下载", (d, w) -> {
                     DownloadTask task = new DownloadTask();
                     synchronized (BrowserManager.this) {
