@@ -73,11 +73,17 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class BrowserManager {
 
@@ -162,6 +168,7 @@ public class BrowserManager {
     private final List<DownloadTask> downloads = new ArrayList<>();
     private long downloadIdCounter = 1;
     private static final String PREFS_DL = "pw_downloads_prefs";
+    private final Map<String, String[]> httpAuthCache = new ConcurrentHashMap<>();
 
     private boolean adBlockEnabled = true;
     private boolean desktopMode = false;
@@ -1488,8 +1495,19 @@ public class BrowserManager {
                             .setMessage(host + (realm != null && !realm.isEmpty() ? "\n(" + realm + ")" : ""))
                             .setView(layout)
                             .setCancelable(false)
-                            .setPositiveButton("登录", (d, w) ->
-                                    handler.proceed(userInput.getText().toString(), passInput.getText().toString()))
+                            .setPositiveButton("登录", (d, w) -> {
+                                String u = userInput.getText().toString();
+                                String p = passInput.getText().toString();
+                                if (host != null && !host.isEmpty()) {
+                                    String h = host.toLowerCase();
+                                    httpAuthCache.put(h, new String[]{u, p});
+                                    int colon = h.indexOf(':');
+                                    if (colon > 0) {
+                                        httpAuthCache.put(h.substring(0, colon), new String[]{u, p});
+                                    }
+                                }
+                                handler.proceed(u, p);
+                            })
                             .setNegativeButton("取消", (d, w) -> handler.cancel())
                             .show();
                 });
@@ -1714,6 +1732,13 @@ public class BrowserManager {
                     if (!TextUtils.isEmpty(cookies)) {
                         conn.setRequestProperty("Cookie", cookies);
                     }
+                    String[] creds = findHttpAuthCreds(currentUrl);
+                    if (creds != null) {
+                        String basic = Base64.encodeToString(
+                                (creds[0] + ":" + creds[1]).getBytes(StandardCharsets.UTF_8),
+                                Base64.NO_WRAP);
+                        conn.setRequestProperty("Authorization", "Basic " + basic);
+                    }
                     if (existing > 0) {
                         conn.setRequestProperty("Range", "bytes=" + existing + "-");
                     }
@@ -1734,6 +1759,27 @@ public class BrowserManager {
 
                 if (conn == null) throw new Exception("连接失败");
                 int code = conn.getResponseCode();
+
+                if (code == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                    String wwwAuth = conn.getHeaderField("WWW-Authenticate");
+                    String[] creds = findHttpAuthCreds(currentUrl);
+                    if (creds != null && wwwAuth != null && wwwAuth.toLowerCase().startsWith("digest ")) {
+                        String digestHeader = buildDigestAuthHeader(creds[0], creds[1], "GET", new URL(currentUrl).getFile(), wwwAuth);
+                        if (digestHeader != null) {
+                            conn.disconnect();
+                            conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                            conn.setConnectTimeout(15000);
+                            conn.setReadTimeout(20000);
+                            if (!TextUtils.isEmpty(task.userAgent)) conn.setRequestProperty("User-Agent", task.userAgent);
+                            String cookies = CookieManager.getInstance().getCookie(currentUrl);
+                            if (!TextUtils.isEmpty(cookies)) conn.setRequestProperty("Cookie", cookies);
+                            if (existing > 0) conn.setRequestProperty("Range", "bytes=" + existing + "-");
+                            conn.setRequestProperty("Authorization", digestHeader);
+                            code = conn.getResponseCode();
+                        }
+                    }
+                }
+
                 if (code == 416) {
                     conn.disconnect();
                     existing = 0;
@@ -1745,6 +1791,13 @@ public class BrowserManager {
                     if (!TextUtils.isEmpty(task.userAgent)) conn.setRequestProperty("User-Agent", task.userAgent);
                     String cookies = CookieManager.getInstance().getCookie(currentUrl);
                     if (!TextUtils.isEmpty(cookies)) conn.setRequestProperty("Cookie", cookies);
+                    String[] creds = findHttpAuthCreds(currentUrl);
+                    if (creds != null) {
+                        String basic = Base64.encodeToString(
+                                (creds[0] + ":" + creds[1]).getBytes(StandardCharsets.UTF_8),
+                                Base64.NO_WRAP);
+                        conn.setRequestProperty("Authorization", "Basic " + basic);
+                    }
                     code = conn.getResponseCode();
                 }
 
@@ -1810,6 +1863,76 @@ public class BrowserManager {
                 if (conn != null) conn.disconnect();
             }
         }).start();
+    }
+
+    private String[] findHttpAuthCreds(String urlStr) {
+        try {
+            URL u = new URL(urlStr);
+            String host = u.getHost() != null ? u.getHost().toLowerCase() : "";
+            int port = u.getPort();
+            if (port > 0) {
+                String[] c = httpAuthCache.get(host + ":" + port);
+                if (c != null) return c;
+            }
+            return httpAuthCache.get(host);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String buildDigestAuthHeader(String user, String pass, String method, String uri, String wwwAuth) {
+        try {
+            if (TextUtils.isEmpty(uri)) uri = "/";
+            String realm = extractAuthParam(wwwAuth, "realm");
+            String nonce = extractAuthParam(wwwAuth, "nonce");
+            String qop = extractAuthParam(wwwAuth, "qop");
+            String opaque = extractAuthParam(wwwAuth, "opaque");
+            if (realm == null || nonce == null) return null;
+
+            String ha1 = md5Hex(user + ":" + realm + ":" + pass);
+            String ha2 = md5Hex(method + ":" + uri);
+            StringBuilder sb = new StringBuilder();
+            sb.append("Digest username=\"").append(user).append("\"")
+              .append(", realm=\"").append(realm).append("\"")
+              .append(", nonce=\"").append(nonce).append("\"")
+              .append(", uri=\"").append(uri).append("\"");
+
+            if (qop != null && qop.contains("auth")) {
+                String nc = "00000001";
+                String cnonce = Long.toHexString(System.currentTimeMillis());
+                String resp = md5Hex(ha1 + ":" + nonce + ":" + nc + ":" + cnonce + ":auth:" + ha2);
+                sb.append(", qop=auth, nc=").append(nc)
+                  .append(", cnonce=\"").append(cnonce).append("\"")
+                  .append(", response=\"").append(resp).append("\"");
+            } else {
+                String resp = md5Hex(ha1 + ":" + nonce + ":" + ha2);
+                sb.append(", response=\"").append(resp).append("\"");
+            }
+            if (opaque != null) {
+                sb.append(", opaque=\"").append(opaque).append("\"");
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String extractAuthParam(String header, String key) {
+        Matcher m = Pattern
+                .compile(key + "\\s*=\\s*(?:\"([^\"]*)\"|([^,\\s]+))", Pattern.CASE_INSENSITIVE)
+                .matcher(header);
+        if (m.find()) {
+            return m.group(1) != null ? m.group(1) : m.group(2);
+        }
+        return null;
+    }
+
+    private String md5Hex(String s) throws Exception {
+        byte[] bytes = MessageDigest.getInstance("MD5")
+                .digest(s.getBytes(StandardCharsets.UTF_8));
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format("%02x", b & 0xff));
+        return sb.toString();
     }
 
     private String saveTempToDownloads(File tempFile, String fileName, String mimeType) throws Exception {
